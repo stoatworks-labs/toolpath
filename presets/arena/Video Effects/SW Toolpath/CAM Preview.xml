@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="CAM Preview" uniqueId="TP01" className="SW Toolpath">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Toolpath" type="DryWetEffect" uniqueTypeId="TP01" uniqueId="8546231430068" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Toolpath" type="FFGLEffect" uniqueTypeId="TP01" uniqueId="4953611839843" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamRange name="Tool Diameter" T="DOUBLE" default="0.43067654967308044" value="0.4307">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Stepover" T="DOUBLE" default="0.18421052396297455" value="0.3684">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Strategy" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamRange name="Feed" T="DOUBLE" default="0.48962000012397766" value="0.4896">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Geometry" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamChoice name="Mode" T="FLOAT" default="0" value="2" storeChoices="0"/>
+        <ParamRange name="Stock Colour" T="DOUBLE" default="0.6200000047683716" value="0.6200000047683716">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Stock_Green" T="DOUBLE" default="0.6399999856948853" value="0.6399999856948853">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Stock_Blue" T="DOUBLE" default="0.6700000166893005" value="0.6700000166893005">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Depth" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Light Angle" T="DOUBLE" default="0.375" value="0.375">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Path Colour" T="DOUBLE" default="0.20000000298023224" value="0.2">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Path_Green" T="DOUBLE" default="0.8500000238418579" value="0.85">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Path_Blue" T="DOUBLE" default="1" value="1">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <Param name="Show Tool" T="BOOL" default="1" value="1"/>
+        <ParamChoice name="Field Mode" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamRange name="Distance" T="DOUBLE" default="0" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Width" T="DOUBLE" default="0.5885918736457825" value="0.5885918736457825">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Falloff" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="TP01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

@@ -19,13 +19,25 @@
 		tptest --latch                  the part survives a resize; Restart clears it
 		tptest --lattice                the field is on the working lattice, and nowhere else
 		tptest --negative               every GL check above can FAIL
+		tptest --clock                  a host in milliseconds, its unit voted on:
+		                                no jump at the switch, Live steps as Latch
+		tptest --redraw                 an instant drawn three times is one picture,
+		                                and Live does its job once an instant
+		tptest --alpha                  premultiplied in and out: nothing lights a
+		                                transparent pixel, a soft edge by its alpha
+		tptest --glstate                the host's GL state comes back as it was,
+		                                and none of it reaches the passes
+		tptest --construct              a constructor takes microseconds and
+		                                touches no file (run alone)
 		tptest --offline                the checks that need no GL (what CI runs)
 		tptest --bench                  the render cost, and the field's share
 		tptest --dump-shaders DIR       the exact GLSL the plugin compiles
 		tptest --pipe                   raw frames in, raw frames out
 
 	Every check drives a synthetic 60 fps clock through `SetTime` (the feed
-	check also runs at 30). Run each at two rasters at least -- the one you
+	check also runs at 30). `--repeat N` draws every frame N times at the
+	same host time, the way Resolume draws its preview, output and
+	thumbnails. Run each at two rasters at least -- the one you
 	develop at and 320x180, which is what CI uses; AGENTS.md has one line per
 	check on where each tolerance comes from.
 
@@ -44,6 +56,7 @@
 */
 
 #include "Controls.h"
+#include "Diag.h"
 #include "Path.h"
 #include "Shaders.h"
 #include "Toolpath.h"
@@ -64,11 +77,16 @@
 #include <sstream>
 #include <string>
 #include <csignal>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
 
 using namespace toolpath;
+
+/// Every frame drawn this many times at the same host time (`--repeat N`), as
+/// Resolume draws its preview, its output and its thumbnails.
+int gRepeat = 1;
 
 namespace
 {
@@ -408,6 +426,21 @@ struct Session
 	/// The physics checks read float so their tolerances can be derived.
 	bool floatOutput = true;
 
+	/// The clock. By default the harness declares its unit (seconds) through
+	/// a test hook and sends frame / fps. `--clock` declares nothing, sends
+	/// ( hostOrigin + frame / fps ) x hostUnit -- 1000 for milliseconds, as
+	/// Resolume does -- and drives the plugin's steady clock in lockstep.
+	bool declareUnit  = true;
+	bool injectWall   = false;
+	double hostUnit   = 1.0;
+	double hostOrigin = 0.0;
+	int repeat        = gRepeat;
+
+	/// Run around each ProcessOpenGL, after the output is bound and cleared:
+	/// `--glstate` dirties the host's state in one and reads it in the other.
+	std::function< void() > beforeProcess;
+	std::function< void() > afterProcess;
+
 	GLuint sourceTexture = 0;
 	GLuint outputTexture = 0;
 	GLuint outputFBO     = 0;
@@ -472,15 +505,30 @@ struct Session
 	{
 		//A synthetic clock, and it has to be: left to the wall clock the
 		//harness renders a hundred frames in milliseconds and the tool never
-		//moves. The unit is declared, not inferred.
-		plugin.SetClockScaleForTest( 1.0 );
-		plugin.SetTime( static_cast< double >( frame ) / fps );
+		//moves. The unit is declared, not inferred -- except by --clock,
+		//which injects the wall clock instead. Each frame is drawn `repeat`
+		//times at the same host time, as Resolume draws its preview, output
+		//and thumbnails.
+		const double seconds = static_cast< double >( frame ) / fps;
+		if( declareUnit )
+			plugin.SetClockScaleForTest( 1.0 );
+		if( injectWall )
+			plugin.SetWallClockForTest( seconds );
 
-		glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-		glViewport( 0, 0, width, height );
-		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-		const bool ok = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+		bool ok = true;
+		for( int draw = 0; draw < std::max( 1, repeat ) && ok; ++draw )
+		{
+			plugin.SetTime( ( hostOrigin + seconds ) * hostUnit );
+			glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+			glViewport( 0, 0, width, height );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( beforeProcess )
+				beforeProcess();
+			ok = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+			if( afterProcess )
+				afterProcess();
+		}
 		if( !ok )
 			std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", frame );
 		return ok;
@@ -2158,6 +2206,897 @@ int runNegativeOffline()
 }
 
 //---------------------------------------------------------------------------
+// --clock
+//
+// Resolume sends SetTime in MILLISECONDS, and from far in: Arena 7.29 on a
+// Mac sent 88,113,550 ms a minute after launch. Every other check declares
+// its unit (seconds, from 0). This one declares nothing: the host's clock
+// starts 88,113.55 s in, first in milliseconds and then in seconds, and the
+// plugin's steady clock is driven in lockstep with it (SetWallClockForTest),
+// so the votes are exact and the check is the same on a loaded machine as on
+// an idle one.
+//
+// The tool's timeline, tau, is the one thing the clock moves, and it must
+// move by exactly Feed / fps on every frame -- on the wall clock, on the
+// frame the host's clock takes over, and after -- in Latch and in Live. A
+// unit settled 1000x out steps 16.7 s (clamped to 0.25) every frame; a switch
+// that steps ACROSS the two clocks moved Latch's tool the 0.25 s clamp on
+// that one frame and threw Live's sweep to wherever a day of feed, modulo its
+// cycle, lands. Then the host's clock steps back 60 s (frame 20) and later
+// forward 10 s (frame 26): both geometries hold for the step back (tau moves
+// by 0) and take the quarter-second clamp for the jump, Live exactly as
+// Latch -- Live's sweep is timed from its start, and used to stay at the
+// start until the clock caught up, or jump the whole 10 s.
+//
+// Tolerance: tau is in double, and the host's time is ~1e8 ms, whose double
+// ULP is 1.5e-8 ms; 1e-6 of a frame's step is hundreds of times that.
+//---------------------------------------------------------------------------
+int runClock( int width, int height, bool quiet = false )
+{
+	const int x0 = static_cast< int >( std::lround( 0.05 * width ) );
+	const int y0 = static_cast< int >( std::lround( 0.1 * height ) );
+	Image source( width, height, 0.0f );
+	source.fill( x0, y0, width - x0, height - y0, 1.0f );
+	const float feedHeights  = 0.5f;
+	const double feed        = controls::FeedHeightsPerSecond( controls::FeedParam( feedHeights ) ) * height;
+	constexpr double kOrigin = 88113.55;
+	constexpr int kFrames    = 32;
+	constexpr int kBack      = 20;//the host's clock steps back 60 s
+	constexpr int kJump      = 26;//and forward 10 s
+
+	struct Host
+	{
+		const char* name;
+		double unit;
+	};
+	const Host hosts[] = { { "milliseconds, as Resolume", 1000.0 }, { "seconds", 1.0 } };
+	struct Geometry
+	{
+		const char* name;
+		int value;
+	};
+	const Geometry geometries[] = { { "Latch", controls::kLatch }, { "Live", controls::kLive } };
+
+	int failures = 0;
+	for( const Host& host : hosts )
+		for( const Geometry& geometry : geometries )
+		{
+			Session session;
+			baseline( session.plugin );
+			set( session.plugin, "Feed", controls::FeedParam( feedHeights ) );
+			set( session.plugin, "Geometry", static_cast< float >( geometry.value ) );
+			session.declareUnit = false;
+			session.injectWall  = true;
+			session.hostUnit    = host.unit;
+			session.hostOrigin  = kOrigin;
+			if( !session.begin( width, height ) )
+				return failures + 1;
+			session.upload( source );
+
+			const double frameStep = feed / session.fps;
+			const double tolerance = 1e-6 * frameStep;
+			double previous = 0.0, worst = 0.0, firstGot = 0.0, firstWant = 0.0;
+			int firstFrame = -1, framesOff = 0;
+			bool ran       = true;
+			for( int frame = 0; frame < kFrames && ran; ++frame )
+			{
+				if( frame == kBack )
+					session.hostOrigin = kOrigin - 60.0;
+				if( frame == kJump )
+					session.hostOrigin = kOrigin - 50.0;
+				ran              = session.renderAt( frame );
+				const double now = session.plugin.TauForTest();
+				if( frame > 0 )
+				{
+					const double want = frame == kBack ? 0.0 : frame == kJump ? feed * 0.25 : frameStep;
+					const double off  = std::fabs( ( now - previous ) - want );
+					worst             = std::max( worst, off );
+					if( off > tolerance && framesOff++ == 0 )
+					{
+						firstFrame = frame;
+						firstGot   = now - previous;
+						firstWant  = want;
+					}
+				}
+				previous = now;
+			}
+			const bool long_ = previous < session.plugin.PathForTest().Duration();
+			session.end();
+
+			const bool ok = ran && long_ && framesOff == 0;
+			if( !ok )
+				++failures;
+			if( !quiet )
+			{
+				if( framesOff == 0 )
+					std::printf( "clock %s from %.2f s, %s: every frame moves the tool by Feed x dt (%.4f px; 0 for the "
+					             "step back, the 0.25 s clamp for the jump), worst off %.2e px  %s\n",
+					             host.name, kOrigin, geometry.name, frameStep, worst, verdict( ok ) );
+				else
+					std::printf( "clock %s from %.2f s, %s: %d of %d frames off; the first, frame %d, moved the tool %.4f "
+					             "px, not %.4f  %s\n",
+					             host.name, kOrigin, geometry.name, framesOff, kFrames - 1, firstFrame, firstGot, firstWant,
+					             verdict( ok ) );
+				if( !long_ )
+					std::printf( "  (the job ran out: the check needs a longer path)\n" );
+			}
+		}
+	if( !quiet )
+		std::printf( "clock: %s\n", failures == 0 ? "the unit is voted right, the host's clock takes over without a step, and "
+		                                            "Live steps as Latch does"
+		                                          : "FAILURES" );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --redraw
+//
+// Resolume draws each instant two or more times -- preview, output,
+// thumbnails -- with SetTime repeating the same time. Nothing here is
+// stepped per call (Latch's tool moves by Feed x dt, and dt is 0), but Live
+// redid its whole job on every draw: detect, blur, seed, twenty-odd flood
+// passes, resolve, the readback, the trace and order, and the part cut
+// afresh -- 6.5 ms at 720p, 9 ms at 4K, twice or more an instant.
+//
+//   picture  40 frames of the moving card, each drawn three times, are the
+//            same picture, float for float, as drawn once -- Live in Reveal,
+//            Latch in Reveal, Live in Paths, the tool shown -- and frame 39
+//            differs from frame 40 in each, or the comparison sees nothing;
+//   work     Live grabs the region and traces it once an instant, not once
+//            a draw: 40 of each for 40 frames drawn three times;
+//   stopped  a clock that stands still is not a repeat. Past eight draws in
+//            a row at one time every draw counts again, so twelve draws of
+//            each instant are 1 + 3 = 4 grabs each: Live still follows the
+//            clip on a host whose clock has stopped.
+//
+// The cost of an instant, drawn once and three times, is printed for the
+// record and is not pass/fail: this Mac's GPU is shared.
+//---------------------------------------------------------------------------
+int runRedraw( int width, int height, bool quiet = false )
+{
+	constexpr int kFrames = 40;
+	struct Run
+	{
+		Image picture;
+		Image before;//frame kFrames - 1
+		int grabs     = 0;
+		int traces    = 0;
+		double ms     = 0.0;
+		bool ok       = false;
+	};
+	auto run = [ & ]( const Settings& settings, int repeat ) {
+		Run out;
+		Session session;
+		session.repeat = repeat;
+		baseline( session.plugin );
+		for( const auto& s : settings )
+			set( session.plugin, s.first, s.second );
+		if( !session.begin( width, height ) )
+			return out;
+		const int grabs0  = session.plugin.GrabsForTest();
+		const int traces0 = session.plugin.TracesForTest();
+		double seconds    = 0.0;
+		out.ok            = true;
+		for( int frame = 0; frame < kFrames && out.ok; ++frame )
+		{
+			session.upload( buildCard( width, height, frame ) );
+			glFinish();
+			const auto start = std::chrono::steady_clock::now();
+			out.ok           = session.renderAt( frame );
+			glFinish();
+			if( frame >= 2 )
+				seconds += std::chrono::duration< double >( std::chrono::steady_clock::now() - start ).count();
+			if( frame == kFrames - 2 )
+				out.before = session.readBack();
+		}
+		out.picture = session.readBack();
+		out.grabs   = session.plugin.GrabsForTest() - grabs0;
+		out.traces  = session.plugin.TracesForTest() - traces0;
+		out.ms      = seconds * 1000.0 / ( kFrames - 2 );
+		session.end();
+		return out;
+	};
+	auto differing = []( const Image& a, const Image& b ) {
+		size_t n = 0;
+		for( size_t i = 0; i < a.rgba.size() && i < b.rgba.size(); ++i )
+			if( a.rgba[ i ] != b.rgba[ i ] )
+				++n;
+		return a.rgba.size() == b.rgba.size() ? n : std::max( a.rgba.size(), b.rgba.size() );
+	};
+
+	const float live  = static_cast< float >( controls::kLive );
+	const float latch = static_cast< float >( controls::kLatch );
+	struct Case
+	{
+		const char* name;
+		Settings settings;
+		bool live;
+	};
+	const Case cases[] = {
+		{ "Live, Reveal", { { "Geometry", live }, { "Show Tool", 1.0f }, { "Feed", controls::FeedParam( 2.0f ) } }, true },
+		{ "Latch, Reveal", { { "Geometry", latch }, { "Show Tool", 1.0f }, { "Feed", controls::FeedParam( 2.0f ) } }, false },
+		{ "Live, Paths", { { "Geometry", live }, { "Mode", static_cast< float >( controls::kPaths ) }, { "Show Tool", 1.0f } },
+		  true },
+	};
+
+	int failures = 0;
+	for( const Case& c : cases )
+	{
+		const Run once   = run( c.settings, 1 );
+		const Run thrice = run( c.settings, 3 );
+		const size_t diff    = differing( once.picture, thrice.picture );
+		const size_t control = differing( once.picture, once.before );
+		const bool pictureOk = once.ok && thrice.ok && diff == 0 && control > 0;
+		const int wantGrabs  = c.live ? kFrames : 1;
+		const bool workOk    = thrice.grabs == wantGrabs && thrice.traces == once.traces && once.grabs == wantGrabs
+		                    && ( !c.live || thrice.traces == kFrames );
+		failures += !pictureOk + !workOk;
+		if( !quiet )
+		{
+			std::printf( "redraw %s: each frame drawn 3 times, %zu of %zu values differ from drawn once (frame 39 against 40: "
+			             "%zu)  %s\n",
+			             c.name, diff, once.picture.rgba.size(), control, verdict( pictureOk ) );
+			std::printf( "redraw %s: %d grabs and %d traces for %d frames drawn 3 times (drawn once: %d and %d; want %d)  "
+			             "%s\n",
+			             c.name, thrice.grabs, thrice.traces, kFrames, once.grabs, once.traces, wantGrabs, verdict( workOk ) );
+			std::printf( "redraw %s: an instant costs %.3f ms drawn once, %.3f ms drawn 3 times (for the record)\n", c.name,
+			             once.ms, thrice.ms );
+		}
+	}
+
+	//A clock that has stopped: twelve draws at one time.
+	{
+		const Run stopped = run( cases[ 0 ].settings, 12 );
+		const bool ok     = stopped.ok && stopped.grabs == 4 * kFrames;
+		failures += !ok;
+		if( !quiet )
+			std::printf( "redraw a stopped clock (each frame drawn 12 times): %d grabs for %d frames, want 4 a frame (one, "
+			             "then every draw past 8 in a row)  %s\n",
+			             stopped.grabs, kFrames, verdict( ok ) );
+	}
+	if( !quiet )
+		std::printf( "redraw: %s\n", failures == 0 ? "an instant drawn again is the same picture, and Live does its job once "
+		                                             "an instant"
+		                                           : "FAILURES" );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --alpha
+//
+// An effect's input and output are PREMULTIPLIED in Resolume. The fixture is
+// a keyed clip: transparent, with a white rectangle whose outer band fades
+// from opaque to alpha 0.01 over 4% of the height (premultiplied, rgb = a),
+// so Luma finds the whole rectangle and its soft edge, and with Invert on
+// the pocket is the transparent surround. Depth 1, black stock, the tool
+// shown, 20 frames into the job.
+//
+//   transparent  over every pixel the clip leaves fully transparent, the
+//                output's colour is covered by its alpha (each channel <=
+//                alpha): in every mode, Invert off and on. A wall lit on a
+//                transparent floor, a tint, a bevel's highlight, a pass or
+//                the tool's ring drawn as colour with no alpha under it is
+//                light added to whatever the layer below is -- a halo, or
+//                lines that wash out on a bright layer;
+//   soft edge    with nothing drawn over it (the tool hidden), Engrave,
+//                Paths and Bevel on the soft edge are alpha times what they
+//                are on the clip's OPAQUE twin (the same straight colour,
+//                alpha 1, so the same region, field, path and cut): to 1e-5.
+//                Light added at full strength to a half-transparent pixel is
+//                a fringe brighter than the clip;
+//   outline      Outline over the soft edge is covered by its alpha: a line
+//                over a half-transparent pixel goes over it, coverage and
+//                all, not max( clip, line ).
+//
+// Glow adds light by design; over transparency it is the glow's colour at
+// the glow's alpha, which the first part checks. Reveal's stock is opaque.
+// That an OPAQUE clip's picture is unchanged by any of this is checked by
+// comparing renders of the card before and after, not here.
+//---------------------------------------------------------------------------
+Image keyedCard( int width, int height, bool opaqueTwin )
+{
+	Image card( width, height, 0.0f );
+	for( size_t i = 3; i < card.rgba.size(); i += 4 )
+		card.rgba[ i ] = opaqueTwin ? 1.0f : 0.0f;
+	const int x0 = static_cast< int >( std::lround( 0.2 * width ) ), x1 = static_cast< int >( std::lround( 0.8 * width ) );
+	const int y0 = static_cast< int >( std::lround( 0.2 * height ) ), y1 = static_cast< int >( std::lround( 0.8 * height ) );
+	const int soft = std::max( 4, static_cast< int >( std::lround( 0.04 * height ) ) );
+	for( int y = y0; y < y1; ++y )
+		for( int x = x0; x < x1; ++x )
+		{
+			const int k   = std::min( std::min( x - x0, x1 - 1 - x ), std::min( y - y0, y1 - 1 - y ) );
+			const float a = k >= soft ? 1.0f : 0.01f + 0.99f * ( static_cast< float >( k ) + 0.5f ) / static_cast< float >( soft );
+			float* p      = card.at( x, y );
+			p[ 0 ] = p[ 1 ] = p[ 2 ] = opaqueTwin ? 1.0f : a;
+			p[ 3 ]                   = opaqueTwin ? 1.0f : a;
+		}
+	return card;
+}
+
+int runAlpha( int width, int height, bool quiet = false )
+{
+	const Image keyed = keyedCard( width, height, false );
+	const Image twin  = keyedCard( width, height, true );
+	auto render       = [ & ]( const Image& source, const Settings& settings, Image& out ) {
+		Session session;
+		baseline( session.plugin );
+		set( session.plugin, "Depth", 1.0f );
+		set( session.plugin, "Show Tool", 1.0f );
+		set( session.plugin, "Feed", controls::FeedParam( 4.0f ) );
+		set( session.plugin, "Field Mode", 0.0f );
+		set( session.plugin, "Width", controls::WidthParam( 0.05f ) );
+		for( const auto& s : settings )
+			set( session.plugin, s.first, s.second );
+		if( !session.begin( width, height ) )
+			return false;
+		session.upload( source );
+		bool ok = true;
+		for( int frame = 0; frame < 20 && ok; ++frame )
+			ok = session.renderAt( frame );
+		out = session.readBack();
+		session.end();
+		return ok;
+	};
+
+	struct Mode
+	{
+		const char* name;
+		float mode;
+		float fieldMode;
+	};
+	const Mode modes[] = {
+		{ "Reveal", static_cast< float >( controls::kReveal ), 0.0f },
+		{ "Engrave", static_cast< float >( controls::kEngrave ), 0.0f },
+		{ "Paths", static_cast< float >( controls::kPaths ), 0.0f },
+		{ "Field Glow", static_cast< float >( controls::kField ), static_cast< float >( controls::kGlow ) },
+		{ "Field Bevel", static_cast< float >( controls::kField ), static_cast< float >( controls::kBevel ) },
+		{ "Field Outline", static_cast< float >( controls::kField ), static_cast< float >( controls::kOutline ) },
+	};
+
+	int failures = 0;
+	//Transparent pixels: colour within alpha, every mode, Invert off and on.
+	for( const Mode& m : modes )
+		for( float invert : { 0.0f, 1.0f } )
+		{
+			Image out;
+			if( !render( keyed, { { "Mode", m.mode }, { "Field Mode", m.fieldMode }, { "Invert", invert } }, out ) )
+				return failures + 1;
+			int over = 0, drawn = 0;
+			float worst = 0.0f;
+			for( int y = 0; y < height; ++y )
+				for( int x = 0; x < width; ++x )
+				{
+					if( keyed.at( x, y )[ 3 ] != 0.0f )
+						continue;
+					const float* p  = out.at( x, y );
+					const float rgb = std::max( std::max( p[ 0 ], p[ 1 ] ), p[ 2 ] );
+					if( p[ 3 ] > 0.0f )
+						++drawn;
+					if( rgb - p[ 3 ] > 1e-6f )
+					{
+						++over;
+						worst = std::max( worst, rgb - p[ 3 ] );
+					}
+				}
+			const bool ok = over == 0;
+			failures += !ok;
+			if( !quiet )
+				std::printf( "alpha %-13s Invert %s: over transparency, %d pixels carry colour their alpha does not cover "
+				             "(worst %.4f over); %d drawn with alpha  %s\n",
+				             m.name, invert > 0.5f ? "on " : "off", over, worst, drawn, verdict( ok ) );
+		}
+
+	//The soft edge, against the opaque twin, with nothing drawn over it.
+	for( const Mode& m : { modes[ 1 ], modes[ 2 ], modes[ 4 ] } )
+	{
+		const Settings settings = { { "Mode", m.mode }, { "Field Mode", m.fieldMode }, { "Show Tool", 0.0f } };
+		Image a, b;
+		if( !render( keyed, settings, a ) || !render( twin, settings, b ) )
+			return failures + 1;
+		int soft = 0, off = 0, lit = 0;
+		float worst = 0.0f;
+		for( int y = 0; y < height; ++y )
+			for( int x = 0; x < width; ++x )
+			{
+				const float alpha = keyed.at( x, y )[ 3 ];
+				if( alpha <= 0.0f || alpha >= 1.0f )
+					continue;
+				++soft;
+				const float* p = a.at( x, y );
+				const float* q = b.at( x, y );
+				//"Lit": the opaque twin is not simply the clip there.
+				if( std::fabs( q[ 0 ] - 1.0f ) > 1e-4f || std::fabs( q[ 2 ] - 1.0f ) > 1e-4f )
+					++lit;
+				float e = 0.0f;
+				for( int c = 0; c < 4; ++c )
+					e = std::max( e, std::fabs( p[ c ] - alpha * q[ c ] ) );
+				if( e > 1e-5f )
+					++off;
+				worst = std::max( worst, e );
+			}
+		const bool ok = soft > 0 && off == 0 && lit > 0;
+		failures += !ok;
+		if( !quiet )
+			std::printf( "alpha %-13s soft edge: %d of %d half-transparent pixels are not alpha x the opaque twin (worst "
+			             "%.4f; %d of them lit or shaded)  %s\n",
+			             m.name, off, soft, worst, lit, verdict( ok ) );
+	}
+
+	//Outline over the soft edge.
+	for( float invert : { 0.0f, 1.0f } )
+	{
+		Image out;
+		if( !render( keyed, { { "Mode", modes[ 5 ].mode }, { "Field Mode", modes[ 5 ].fieldMode }, { "Invert", invert } }, out ) )
+			return failures + 1;
+		int over = 0, drawn = 0;
+		float worst = 0.0f;
+		for( int y = 0; y < height; ++y )
+			for( int x = 0; x < width; ++x )
+			{
+				const float alpha = keyed.at( x, y )[ 3 ];
+				if( alpha <= 0.0f || alpha >= 1.0f )
+					continue;
+				const float* p  = out.at( x, y );
+				const float rgb = std::max( std::max( p[ 0 ], p[ 1 ] ), p[ 2 ] );
+				if( p[ 3 ] > alpha + 1e-6f )
+					++drawn;
+				if( rgb - p[ 3 ] > 1e-6f )
+				{
+					++over;
+					worst = std::max( worst, rgb - p[ 3 ] );
+				}
+			}
+		const bool ok = over == 0 && drawn > 0;
+		failures += !ok;
+		if( !quiet )
+			std::printf( "alpha %-13s Invert %s: over the soft edge, %d pixels carry colour their alpha does not cover "
+			             "(worst %.4f); %d with the line's coverage added  %s\n",
+			             modes[ 5 ].name, invert > 0.5f ? "on " : "off", over, worst, drawn, verdict( ok ) );
+	}
+
+	if( !quiet )
+		std::printf( "alpha: %s\n", failures == 0 ? "transparency is carried: nothing lights a transparent pixel, a soft edge "
+		                                            "is lit by its alpha, and what is drawn goes over"
+		                                          : "FAILURES" );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --glstate
+//
+// A host keeps its own GL state across a plugin call and draws the rest of
+// the composition with what it finds. So before every ProcessOpenGL, every
+// piece of state the passes touch is set to something that is NOT its
+// default -- blending on, additive and reverse-subtracting, a depth test, a
+// scissor round a quarter of the frame, culling everything, texture unit 3
+// active with a texture on each of units 0 to 3, a program, a vertex array,
+// an array buffer, pack and unpack alignments, a clear colour, a read
+// framebuffer that is not the draw one, and pixel pack and unpack buffers
+// with row lengths -- and read back after it. Every item must come back as it
+// was set, on every frame, and the picture must be identical, float for
+// float, to the same frames drawn from a clean state: what the host left on
+// must not reach the passes. Live in Paths (the whole job every frame: the
+// flood, the trace grid's READBACK, the overlay's stamps) and Latch in
+// Engrave, four frames of the moving card each. And InitGL with all of it
+// at once.
+//---------------------------------------------------------------------------
+struct GlProbe
+{
+	GLuint textures[ 4 ] = {};
+	GLuint program = 0, vao = 0, arrayBuffer = 0, packBuffer = 0, unpackBuffer = 0;
+	GLuint readTexture = 0, readFBO = 0;
+	int width = 0, height = 0;
+	GLuint drawFBO = 0;
+
+	void make()
+	{
+		const unsigned char texel[ 4 ] = { 10, 20, 30, 40 };
+		for( GLuint& t : textures )
+			t = makeTexture( 1, 1, GL_RGBA8, GL_UNSIGNED_BYTE, texel );
+
+		const char* vertex   = "#version 410 core\nlayout( location = 0 ) in vec4 p;\nvoid main() { gl_Position = p; }\n";
+		const char* fragment = "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n";
+		const GLuint vs      = glCreateShader( GL_VERTEX_SHADER );
+		const GLuint fs      = glCreateShader( GL_FRAGMENT_SHADER );
+		glShaderSource( vs, 1, &vertex, nullptr );
+		glShaderSource( fs, 1, &fragment, nullptr );
+		glCompileShader( vs );
+		glCompileShader( fs );
+		program = glCreateProgram();
+		glAttachShader( program, vs );
+		glAttachShader( program, fs );
+		glLinkProgram( program );
+		glDeleteShader( vs );
+		glDeleteShader( fs );
+
+		glGenVertexArrays( 1, &vao );
+		GLuint buffers[ 3 ] = {};
+		glGenBuffers( 3, buffers );
+		arrayBuffer  = buffers[ 0 ];
+		packBuffer   = buffers[ 1 ];
+		unpackBuffer = buffers[ 2 ];
+		for( GLuint b : buffers )
+		{
+			glBindBuffer( GL_COPY_WRITE_BUFFER, b );
+			glBufferData( GL_COPY_WRITE_BUFFER, 64, nullptr, GL_STATIC_DRAW );
+		}
+		glBindBuffer( GL_COPY_WRITE_BUFFER, 0 );
+
+		readTexture = makeTexture( 1, 1, GL_RGBA8, GL_UNSIGNED_BYTE, texel );
+		readFBO     = makeFramebuffer( readTexture );
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	}
+
+	void drop()
+	{
+		glDeleteTextures( 4, textures );
+		glDeleteProgram( program );
+		glDeleteVertexArrays( 1, &vao );
+		const GLuint buffers[ 3 ] = { arrayBuffer, packBuffer, unpackBuffer };
+		glDeleteBuffers( 3, buffers );
+		glDeleteFramebuffers( 1, &readFBO );
+		glDeleteTextures( 1, &readTexture );
+	}
+
+	/// Which state to leave dirty: what a host keeps bound between calls
+	/// (`kept`), what would change what a pass draws (`reaching`), and pixel
+	/// buffers with row lengths (`transfer`), which would change what the
+	/// trace grid's readback and every allocation read and write.
+	bool kept = true, reaching = true, transfer = true;
+
+	void dirty() const
+	{
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFBO );
+		glViewport( 0, 0, width, height );//the host's viewport is its output
+		if( kept )
+		{
+			glBindFramebuffer( GL_READ_FRAMEBUFFER, readFBO );
+			glClearColor( 0.25f, 0.5f, 0.75f, 1.0f );
+			for( int u = 0; u < 4; ++u )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+				glBindTexture( GL_TEXTURE_2D, textures[ u ] );
+			}
+			glActiveTexture( GL_TEXTURE3 );
+			glUseProgram( program );
+			glBindVertexArray( vao );
+			glBindBuffer( GL_ARRAY_BUFFER, arrayBuffer );
+			glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		}
+		if( reaching )
+		{
+			glEnable( GL_BLEND );
+			glBlendFunc( GL_ONE, GL_ONE );
+			glBlendEquation( GL_FUNC_REVERSE_SUBTRACT );
+			glEnable( GL_DEPTH_TEST );
+			glEnable( GL_SCISSOR_TEST );
+			glScissor( 0, 0, width / 2, height / 2 );
+			glEnable( GL_CULL_FACE );
+			glCullFace( GL_FRONT_AND_BACK );
+		}
+		if( transfer )
+		{
+			glBindBuffer( GL_PIXEL_PACK_BUFFER, packBuffer );
+			glPixelStorei( GL_PACK_ROW_LENGTH, 5 );
+			glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpackBuffer );
+			glPixelStorei( GL_UNPACK_ROW_LENGTH, 3 );
+		}
+	}
+
+	/// Each item that did not come back as `dirty` left it (or as `clean`
+	/// left it, for what this pass did not dirty).
+	std::vector< std::string > changed() const
+	{
+		std::vector< std::string > out;
+		auto integer = [ & ]( const char* name, GLenum what, GLint want ) {
+			GLint v = 0;
+			glGetIntegerv( what, &v );
+			if( v != want )
+				out.push_back( std::string( name ) + " " + std::to_string( want ) + " -> " + std::to_string( v ) );
+		};
+		auto enabled = [ & ]( const char* name, GLenum cap, bool want ) {
+			if( ( glIsEnabled( cap ) == GL_TRUE ) != want )
+				out.push_back( std::string( name ) + ( want ? " on -> off" : " off -> on" ) );
+		};
+		auto id = []( GLuint object, bool dirtied ) { return dirtied ? static_cast< GLint >( object ) : 0; };
+
+		GLint viewport[ 4 ] = {};
+		glGetIntegerv( GL_VIEWPORT, viewport );
+		if( viewport[ 0 ] != 0 || viewport[ 1 ] != 0 || viewport[ 2 ] != width || viewport[ 3 ] != height )
+			out.push_back( "viewport" );
+		GLfloat clear[ 4 ] = {};
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+		const GLfloat wantClear[ 4 ] = { kept ? 0.25f : 0.0f, kept ? 0.5f : 0.0f, kept ? 0.75f : 0.0f, kept ? 1.0f : 0.0f };
+		if( std::memcmp( clear, wantClear, sizeof( clear ) ) != 0 )
+			out.push_back( "clear colour" );
+		integer( "active texture", GL_ACTIVE_TEXTURE, kept ? GL_TEXTURE3 : GL_TEXTURE0 );
+		for( int u = 0; u < 4; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			const std::string name = "texture on unit " + std::to_string( u );
+			integer( name.c_str(), GL_TEXTURE_BINDING_2D, id( textures[ u ], kept ) );
+		}
+		glActiveTexture( kept ? GL_TEXTURE3 : GL_TEXTURE0 );
+		integer( "program", GL_CURRENT_PROGRAM, id( program, kept ) );
+		integer( "vertex array", GL_VERTEX_ARRAY_BINDING, id( vao, kept ) );
+		integer( "array buffer", GL_ARRAY_BUFFER_BINDING, id( arrayBuffer, kept ) );
+		integer( "pack alignment", GL_PACK_ALIGNMENT, kept ? 2 : 4 );
+		integer( "unpack alignment", GL_UNPACK_ALIGNMENT, kept ? 8 : 4 );
+		integer( "draw framebuffer", GL_DRAW_FRAMEBUFFER_BINDING, static_cast< GLint >( drawFBO ) );
+		integer( "read framebuffer", GL_READ_FRAMEBUFFER_BINDING, static_cast< GLint >( kept ? readFBO : drawFBO ) );
+
+		enabled( "blend", GL_BLEND, reaching );
+		integer( "blend src", GL_BLEND_SRC_RGB, GL_ONE );
+		integer( "blend dst", GL_BLEND_DST_RGB, reaching ? GL_ONE : GL_ZERO );
+		integer( "blend equation", GL_BLEND_EQUATION_RGB, reaching ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD );
+		integer( "blend equation alpha", GL_BLEND_EQUATION_ALPHA, reaching ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD );
+		enabled( "depth test", GL_DEPTH_TEST, reaching );
+		enabled( "scissor test", GL_SCISSOR_TEST, reaching );
+		if( reaching )
+		{
+			GLint scissor[ 4 ] = {};
+			glGetIntegerv( GL_SCISSOR_BOX, scissor );
+			if( scissor[ 0 ] != 0 || scissor[ 1 ] != 0 || scissor[ 2 ] != width / 2 || scissor[ 3 ] != height / 2 )
+				out.push_back( "scissor box" );
+		}
+		enabled( "cull face", GL_CULL_FACE, reaching );
+		integer( "cull mode", GL_CULL_FACE_MODE, reaching ? GL_FRONT_AND_BACK : GL_BACK );
+		integer( "pack buffer", GL_PIXEL_PACK_BUFFER_BINDING, id( packBuffer, transfer ) );
+		integer( "pack row length", GL_PACK_ROW_LENGTH, transfer ? 5 : 0 );
+		integer( "unpack buffer", GL_PIXEL_UNPACK_BUFFER_BINDING, id( unpackBuffer, transfer ) );
+		integer( "unpack row length", GL_UNPACK_ROW_LENGTH, transfer ? 3 : 0 );
+		return out;
+	}
+
+	/// Back to GL's defaults, so the harness's own uploads and reads work.
+	static void clean()
+	{
+		for( int u = 3; u >= 0; --u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		glUseProgram( 0 );
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 0 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+		glDisable( GL_BLEND );
+		glBlendFunc( GL_ONE, GL_ZERO );
+		glBlendEquation( GL_FUNC_ADD );
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_CULL_FACE );
+		glCullFace( GL_BACK );
+		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	}
+};
+
+int runGlState( int width, int height, bool quiet = false )
+{
+	constexpr int kFrames = 4;
+	struct Config
+	{
+		const char* name;
+		Settings settings;
+	};
+	const Config configs[] = {
+		{ "Live, Paths", { { "Geometry", static_cast< float >( controls::kLive ) }, { "Mode", static_cast< float >( controls::kPaths ) },
+		                   { "Show Tool", 1.0f } } },
+		{ "Latch, Engrave", { { "Mode", static_cast< float >( controls::kEngrave ) }, { "Depth", 1.0f }, { "Show Tool", 1.0f },
+		                      { "Feed", controls::FeedParam( 4.0f ) } } },
+	};
+	struct Pass
+	{
+		const char* name;
+		bool kept, reaching, transfer;
+	};
+	const Pass passes[] = {
+		{ "what a host keeps bound (textures, units, program, arrays, alignments, clear colour, read framebuffer)", true, false,
+		  false },
+		{ "what would change the passes (blend and its equation, depth, scissor, cull)", false, true, false },
+		{ "what would change a readback or an allocation (pack and unpack buffers, row lengths)", false, false, true },
+		{ "all of it at once", true, true, true },
+	};
+
+	int failures = 0;
+	for( const Config& config : configs )
+	{
+		auto setUp = [ & ]( Session& session ) {
+			baseline( session.plugin );
+			for( const auto& s : config.settings )
+				set( session.plugin, s.first, s.second );
+			return session.begin( width, height );
+		};
+
+		Image clean;
+		{
+			Session session;
+			if( !setUp( session ) )
+				return failures + 1;
+			for( int frame = 0; frame < kFrames; ++frame )
+			{
+				session.upload( buildCard( width, height, frame ) );
+				session.renderAt( frame );
+			}
+			clean = session.readBack();
+			session.end();
+		}
+
+		for( const Pass& pass : passes )
+		{
+			std::vector< std::string > firstChanged;
+			int framesChanged = 0, framesFailed = 0;
+			Image dirty;
+			{
+				Session session;
+				if( !setUp( session ) )
+					return failures + 1;
+				GlProbe probe;
+				probe.make();
+				probe.width    = width;
+				probe.height   = height;
+				probe.drawFBO  = session.outputFBO;
+				probe.kept     = pass.kept;
+				probe.reaching = pass.reaching;
+				probe.transfer = pass.transfer;
+				GlProbe::clean();
+				session.beforeProcess = [ & ] { probe.dirty(); };
+				session.afterProcess  = [ & ] {
+					const std::vector< std::string > changed = probe.changed();
+					if( !changed.empty() )
+					{
+						++framesChanged;
+						if( firstChanged.empty() )
+							firstChanged = changed;
+					}
+					GlProbe::clean();
+				};
+				for( int frame = 0; frame < kFrames; ++frame )
+				{
+					session.upload( buildCard( width, height, frame ) );
+					if( !session.renderAt( frame ) )
+						++framesFailed;
+				}
+				session.beforeProcess = nullptr;
+				session.afterProcess  = nullptr;
+				dirty                 = session.readBack();
+				probe.drop();
+				session.end();
+			}
+
+			size_t differing = 0;
+			for( size_t i = 0; i < clean.rgba.size(); ++i )
+				if( clean.rgba[ i ] != dirty.rgba[ i ] )
+					++differing;
+
+			const bool stateOk   = framesChanged == 0;
+			const bool pictureOk = differing == 0 && framesFailed == 0;
+			failures += !stateOk + !pictureOk;
+			if( !quiet )
+			{
+				std::printf( "glstate %s, %s:\n", config.name, pass.name );
+				std::printf( "  %d of %d frames gave the host back changed state  %s\n", framesChanged, kFrames,
+				             verdict( stateOk ) );
+				for( const std::string& item : firstChanged )
+					std::printf( "      %s\n", item.c_str() );
+				std::printf( "  against a clean state, %zu of %zu values differ, %d frames failed  %s\n", differing,
+				             clean.rgba.size(), framesFailed, verdict( pictureOk ) );
+			}
+		}
+	}
+
+	//InitGL, with everything dirty: compiling the shaders, the quad's scopes
+	//and the stamp's vertex array must leave the host's state as it was too.
+	{
+		Toolpath plugin;
+		GlProbe probe;
+		probe.make();
+		probe.width  = width;
+		probe.height = height;
+		GlProbe::clean();
+		probe.drawFBO = 0;
+		probe.dirty();
+		FFGLViewportStruct viewport = {};
+		viewport.width              = static_cast< FFUInt32 >( width );
+		viewport.height             = static_cast< FFUInt32 >( height );
+		const bool initialised      = plugin.InitGL( &viewport ) == FF_SUCCESS;
+		const std::vector< std::string > changed = probe.changed();
+		GlProbe::clean();
+		if( initialised )
+			plugin.DeInitGL();
+		probe.drop();
+		const bool ok = initialised && changed.empty();
+		failures += !ok;
+		if( !quiet )
+		{
+			std::printf( "glstate, InitGL with all of it at once: %zu items changed%s  %s\n", changed.size(),
+			             initialised ? "" : ", and it failed", verdict( ok ) );
+			for( const std::string& item : changed )
+				std::printf( "      %s\n", item.c_str() );
+		}
+	}
+
+	if( !quiet )
+		std::printf( "glstate: %s\n", failures == 0 ? "the host's state comes back as it was, and none of it reaches the passes"
+		                                            : "FAILURES" );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --construct
+//
+// A constructor must take microseconds. Arena 7.29 deinitialises one
+// instance on another thread while it constructs the next, and the SDK's
+// prototype can be deleted mid-instantiateGL behind a slow constructor. The
+// first construction in a process used to open the log: fork a shell for
+// `mkdir -p '<folder>'` -- milliseconds, and broken outright by a quote in
+// the path -- and write a line.
+//
+// Run first in its own process (main does so), with TOOLPATH_LOG_DIR naming
+// a folder that does not exist yet (main makes one with a quote in its name
+// unless it is set): 50 constructions, the first under a millisecond, no
+// folder made by any of them, and after InitGL a log in that folder that
+// says the plugin loaded.
+//---------------------------------------------------------------------------
+int runConstruct( int width, int height )
+{
+	const char* const dir    = std::getenv( "TOOLPATH_LOG_DIR" );
+	const std::string folder = dir != nullptr ? dir : "";
+	struct stat info {};
+	if( folder.empty() || ::stat( folder.c_str(), &info ) == 0 )
+	{
+		std::printf( "construct: needs TOOLPATH_LOG_DIR naming a folder that does not exist yet (main does this)\n" );
+		return 1;
+	}
+
+	const int count = 50;
+	double first = 0.0, slowest = 0.0;
+	std::vector< Toolpath* > made;
+	for( int i = 0; i < count; ++i )
+	{
+		const auto start = std::chrono::steady_clock::now();
+		made.push_back( new Toolpath() );
+		const double us = std::chrono::duration< double, std::micro >( std::chrono::steady_clock::now() - start ).count();
+		if( i == 0 )
+			first = us;
+		slowest = std::max( slowest, us );
+	}
+	const bool noFolder = ::stat( folder.c_str(), &info ) != 0;
+
+	FFGLViewportStruct viewport = {};
+	viewport.width              = static_cast< FFUInt32 >( width );
+	viewport.height             = static_cast< FFUInt32 >( height );
+	const bool initialised      = made[ 0 ]->InitGL( &viewport ) == FF_SUCCESS;
+	if( initialised )
+		made[ 0 ]->DeInitGL();
+	for( Toolpath* t : made )
+		delete t;
+
+	std::ifstream log( diag::logPath() );
+	std::string line;
+	bool loaded = false;
+	while( std::getline( log, line ) )
+		loaded = loaded || line.find( "plugin loaded" ) != std::string::npos;
+
+	const bool fast = first < 1000.0;
+	const bool ok   = fast && noFolder && initialised && loaded;
+	std::printf( "construct: %d instances, the first %.0f us (under 1000), the slowest %.0f us  %s\n", count, first, slowest,
+	             verdict( fast ) );
+	std::printf( "construct: no log folder made by a constructor  %s\n", verdict( noFolder ) );
+	std::printf( "construct: after InitGL the log is in %s and says the plugin loaded: %s  %s\n", folder.c_str(),
+	             loaded ? "yes" : "no", verdict( loaded && initialised ) );
+	std::printf( "%s\n", ok ? "construct: a constructor takes microseconds and touches no file" : "construct: FAILURES" );
+	return ok ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
 // --bench
 //---------------------------------------------------------------------------
 struct BenchResult
@@ -2359,6 +3298,12 @@ void usage()
 		"  --latch             the part survives a resize; Restart clears it\n"
 		"  --lattice           the field is on the working lattice, kFieldScale px a texel\n"
 		"  --negative          every GL check above can fail\n"
+		"  --clock             a host in milliseconds (as Resolume), its unit voted on: no jump at the switch\n"
+		"  --redraw            each instant drawn 3 times: the same picture, and Live's job done once an instant\n"
+		"  --alpha             premultiplied alpha: nothing lights a transparent pixel, a soft edge by its alpha\n"
+		"  --glstate           the host's GL state comes back as it was, and none of it reaches the passes\n"
+		"  --construct         a constructor takes microseconds and makes no folder (run it alone)\n"
+		"  --repeat N          draw every frame N times at the same host time, as Resolume does\n"
 		"  --perturb BITS      run the checks against a perturbed plugin (Toolpath.h), verbosely\n"
 		"  --names             every parameter name fits 16 characters and is unique (no GL)\n"
 		"  --exact             the reference EDT against brute force (no GL)\n"
@@ -2460,9 +3405,12 @@ int main( int argc, char** argv )
 			for( const char* c : { "--names", "--exact", "--march", "--negative-offline" } )
 				checks.push_back( c );
 		}
+		else if( argument == "--repeat" && hasNext )
+			gRepeat = std::max( 1, std::atoi( argv[ ++i ] ) );
 		else if( argument == "--distance" || argument == "--fillet" || argument == "--slot" || argument == "--scallop"
 		         || argument == "--feed" || argument == "--latch" || argument == "--lattice" || argument == "--negative"
-		         || argument == "--names"
+		         || argument == "--clock" || argument == "--redraw" || argument == "--alpha" || argument == "--glstate"
+		         || argument == "--construct" || argument == "--names"
 		         || argument == "--exact" || argument == "--march" || argument == "--negative-offline" )
 			checks.push_back( argument );
 		else
@@ -2490,6 +3438,29 @@ int main( int argc, char** argv )
 			std::printf( "%3u  %-18s  %-9s  %.4f    [%g..%g]\n", p.index, p.name.c_str(), kindName( p ), p.value, p.low,
 			             p.high );
 		return 0;
+	}
+
+	//--construct times the first construction in the process, so it runs
+	//alone, and it wants a log folder of its own: one that does not exist
+	//yet, with a quote in its name. Making it was the first constructor's job
+	//in the old plugin and is InitGL's now, and a shell-quoted mkdir fails on
+	//the quote.
+	if( std::find( checks.begin(), checks.end(), "--construct" ) != checks.end() )
+	{
+		if( checks.size() != 1 )
+		{
+			std::fprintf( stderr, "--construct times the first constructor in the process: run it alone\n" );
+			return 2;
+		}
+		if( std::getenv( "TOOLPATH_LOG_DIR" ) == nullptr )
+		{
+			const char* const tmp = std::getenv( "TMPDIR" );
+			std::string pattern   = std::string( tmp != nullptr && *tmp ? tmp : "/tmp" ) + "/tptest-log-XXXXXX";
+			std::vector< char > buffer( pattern.begin(), pattern.end() );
+			buffer.push_back( '\0' );
+			if( mkdtemp( buffer.data() ) != nullptr )
+				setenv( "TOOLPATH_LOG_DIR", ( std::string( buffer.data() ) + "/it's the log" ).c_str(), 1 );
+		}
 	}
 
 	//The checks that need no context run before one is made, so --offline
@@ -2562,6 +3533,16 @@ int main( int argc, char** argv )
 			result = runLattice( width, height, perturb );
 		else if( check == "--negative" )
 			result = runNegative( width, height );
+		else if( check == "--clock" )
+			result = runClock( width, height );
+		else if( check == "--redraw" )
+			result = runRedraw( width, height );
+		else if( check == "--alpha" )
+			result = runAlpha( width, height );
+		else if( check == "--glstate" )
+			result = runGlState( width, height );
+		else if( check == "--construct" )
+			result = runConstruct( width, height );
 		if( result < 0 )
 			continue;
 		ranGL = true;

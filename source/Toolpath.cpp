@@ -1,7 +1,10 @@
 #include "Toolpath.h"
 
+#include "ArenaPresets.h"
+
 #include "Controls.h"
 #include "Diag.h"
+#include "GLState.h"
 #include "Shaders.h"
 
 #include <algorithm>
@@ -36,6 +39,14 @@ constexpr double kMaxFrameDelta = 0.25;
 /// Live: how long the finished part holds before the sweep starts again.
 constexpr double kLiveHoldSeconds = 1.0;
 
+/// A draw whose host time moved by less than this is the same instant drawn
+/// again: Resolume draws each instant two or more times (preview, output,
+/// thumbnails) with SetTime repeating the same time. More than kMaxRepeats in
+/// a row is not a repeat but a stopped clock, and every draw counts again so
+/// Live never freezes on a host whose clock stands still. The fleet's numbers.
+constexpr double kRepeatSeconds = 0.0005;
+constexpr int kMaxRepeats       = 8;
+
 double wallSeconds()
 {
 	using namespace std::chrono;
@@ -62,6 +73,18 @@ double millisSince( std::chrono::steady_clock::time_point start )
 } // namespace
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	toolpath::diag::init();
+	toolpath::diag::info( message );
+}
+} // namespace
+
 Toolpath::Toolpath()
 {
 	SetMinInputs( 1 );
@@ -166,7 +189,15 @@ Toolpath::Toolpath()
 
 	FFGLLog::LogToHost( "Created Toolpath effect" );
 
-	diag::init();
+	//No diag::init() here: InitGL opens the log. A constructor must take
+	//microseconds -- Arena 7.29 deinitialises one instance on another thread
+	//while it constructs the next, and the SDK's prototype can be deleted
+	//mid-instantiateGL behind a slow one -- and this one used to fork a shell
+	//for `mkdir -p` and write the log's first line (tptest --construct).
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
@@ -205,6 +236,11 @@ bool Toolpath::compileAll()
 
 FFResult Toolpath::InitGL( const FFGLViewportStruct* vp )
 {
+	//Compiling, the quad's scopes and the stamp's vertex array all bind; the
+	//host gets its state back on the way out, whichever way that is.
+	HostGLState hostState;
+
+	diag::init();//once per process; makes the log folder, with mkdir(2)
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer="
 	            + glStringOrUnknown( GL_RENDERER ) + " version=" + glStringOrUnknown( GL_VERSION ) );
 
@@ -240,6 +276,9 @@ FFResult Toolpath::InitGL( const FFGLViewportStruct* vp )
 	lastWidth = lastHeight = 0;
 	tau                    = 0.0;
 	liveStart              = -1.0;
+	haveFrame              = false;
+	lastDrawRaw            = -1.0;
+	repeatRun              = 0;
 
 	diag::info( "initialised" );
 	return CFFGLPlugin::InitGL( vp );
@@ -252,11 +291,11 @@ FFResult Toolpath::SetTime( double time )
 	return CFFGLPlugin::SetTime( time );
 }
 
-//The unit voting is readout's, unchanged: the ratio of the host's clock delta
-//to a steady clock's names the unit outright.
+//The unit voting is readout's: the ratio of the host's clock delta to a
+//steady clock's names the unit outright.
 double Toolpath::nowSeconds()
 {
-	const double wallNow = wallSeconds();
+	const double wallNow = testWall >= 0.0 ? testWall : wallSeconds();
 	if( wallStart < 0.0 )
 		wallStart = wallNow;
 
@@ -276,11 +315,27 @@ double Toolpath::nowSeconds()
 			else if( ratio > 100.0 && ratio < 10000.0 )
 				++millisVotes;
 			if( secondsVotes >= kClockVotes || millisVotes >= kClockVotes )
+			{
 				clockScale = millisVotes > secondsVotes ? 0.001 : 1.0;
+				//This frame's reading is the host's and the last one was the
+				//wall clock's, so the difference between them is not a step:
+				//it is the gap between two clocks' origins -- a day, on a
+				//Resolume that sends ~1e8 ms. Latch's tool took the 0.25 s
+				//clamp of it on that one frame, and Live's sweep, timed from
+				//a start on the wall clock, jumped to wherever a day of feed
+				//modulo the job's cycle lands. ProcessOpenGL moves what it
+				//holds onto the host's clock from the previous frame's host
+				//time, in the unit just settled: the host's own step.
+				hostClockFrom = lastRawTime * clockScale;
+			}
 		}
 	}
 	lastRawTime  = raw;
 	lastWallTime = wallNow;
+
+	//Until the unit is settled, run on the real clock rather than assume one:
+	//wrong in origin but right in rate, where assuming seconds would be a
+	//thousand times fast on Resolume.
 	return clockScale != 0.0 ? raw * clockScale : wallNow - wallStart;
 }
 
@@ -307,6 +362,7 @@ bool Toolpath::computeField( const FFGLTextureStruct& input, int width, int heig
 	jobWidth   = width;
 	jobHeight  = height;
 	fieldScale = k;
+	++grabCount;
 
 	const auto start = std::chrono::steady_clock::now();
 	if( timing )
@@ -416,6 +472,7 @@ void Toolpath::buildPath( double radius, double stepover, bool insideOut )
 	if( !field.IsValid() || jobWidth <= 0 || jobHeight <= 0 )
 		return;
 
+	++traceCount;
 	const auto start = std::chrono::steady_clock::now();
 
 	const int tw = std::min( jobWidth, kTraceMaxWidth );
@@ -527,22 +584,88 @@ FFResult Toolpath::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int width  = static_cast< int >( input.Width );
 	const int height = static_cast< int >( input.Height );
 
-	//ScopedFBOBinding restores the framebuffer binding and only that; the
-	//host's viewport is read now and put back before the composite.
-	GLint hostViewport[ 4 ] = { 0, 0, 0, 0 };
-	glGetIntegerv( GL_VIEWPORT, hostViewport );
+	//Everything of the host's this call touches, saved now and put back on
+	//every way out; and blending, depth, scissor and culling off while the
+	//passes draw (GLState.h). Its viewport is the host's own, read before
+	//anything here changes it, and put back before the composite.
+	HostGLState hostState;
+	const GLint* const hostViewport = hostState.viewport;
+
+	//---------------------------------------------------------------------
+	// The same instant again. Resolume draws each instant two or more times
+	// (preview, output, thumbnails) with SetTime repeating the same time.
+	// Nothing here steps per call -- Latch's tool moves by Feed x dt, and dt
+	// is 0 -- but Live grabbed the region, flooded it, read the field back,
+	// traced it and re-cut the part on EVERY draw, so two draws an instant
+	// cost two whole jobs (13 ms at 720p, 18 ms at 4K, against a 16.7 ms
+	// frame) to draw the same picture twice. A repeat composites the buffers
+	// as they stand and changes nothing; lastDrawRaw stays put. Judged on the
+	// HOST's clock, raw, because that is what repeats: in seconds once the
+	// unit is settled, and until then as if it were seconds, the strict
+	// reading (a millisecond host's repeat moves by exactly nothing either
+	// way, and its real frame by 16.7). It returns before nowSeconds(), so a
+	// repeat casts no vote either.
+	//---------------------------------------------------------------------
+	const bool hostClock = hostTimeSeen && hostTime >= 0.0;
+	if( hostClock && haveFrame && lastDrawRaw >= 0.0 )
+	{
+		const double moved = ( hostTime - lastDrawRaw ) * ( clockScale != 0.0 ? clockScale : 1.0 );
+		if( moved >= 0.0 && moved < kRepeatSeconds )
+		{
+			if( ++repeatRun <= kMaxRepeats )
+			{
+				composite( pGL->HostFBO, input, hostViewport );
+				return FF_SUCCESS;
+			}
+			//More than kMaxRepeats in a row: the clock has stopped, not
+			//repeated. Fall through and count this draw.
+		}
+		else
+			repeatRun = 0;
+	}
+	if( hostClock )
+		lastDrawRaw = hostTime;
+	haveFrame = false;//until this draw has finished one
 
 	//---------------------------------------------------------------------
 	// The clock. Only the tool reads it, and only as a difference: dt for
 	// Latch, time since the sweep began for Live, both in double.
 	//---------------------------------------------------------------------
 	const double now = nowSeconds();
-	double dt        = 0.0;
+	if( hostClockFrom >= 0.0 )
+	{
+		//The frame the host's clock takes over from the wall clock: every
+		//time held so far is on the wall clock's origin. Move them onto the
+		//host's, so this frame steps from the previous frame's host time and
+		//Live's sweep carries on from where it was.
+		if( lastNow >= 0.0 )
+		{
+			const double shift = hostClockFrom - lastNow;
+			lastNow            = hostClockFrom;
+			if( liveStart >= 0.0 )
+				liveStart += shift;
+		}
+		hostClockFrom = -1.0;
+	}
+	double dt = 0.0;
 	if( lastNow >= 0.0 )
-		dt = std::clamp( now - lastNow, 0.0, kMaxFrameDelta );
+	{
+		const double step = now - lastNow;
+		dt                = std::clamp( step, 0.0, kMaxFrameDelta );
+		//Live's sweep is timed from its start, not stepped, so a host step
+		//Latch does not take whole -- backwards (a clock that steps back),
+		//or past the quarter-second clamp (a stall, a jump) -- would move
+		//Live's tool by all of it: held at the start until the clock caught
+		//up, or thrown to wherever feed x the jump, modulo the cycle, lands.
+		//Moving the start by what was not taken moves Live's tool by
+		//exactly Latch's dt.
+		if( liveStart >= 0.0 && step != dt )
+			liveStart += step - dt;
+	}
 	lastNow = now;
 	if( ++clockFrames == 60 )
-		diag::info( "host clock at frame 60: raw=" + std::to_string( hostTime ) + " scale=" + std::to_string( clockScale ) );
+		diag::info( "host clock at frame 60: raw=" + std::to_string( hostTime ) + " scale=" + std::to_string( clockScale )
+		            + " seconds=" + std::to_string( now ) );
 
 	//---------------------------------------------------------------------
 	// What the controls say.
@@ -669,15 +792,25 @@ FFResult Toolpath::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		       std::max( 1.5f, 0.002f * static_cast< float >( height ) ), blue );
 	}
 
-	//---------------------------------------------------------------------
-	// The composite, straight to the host.
-	//---------------------------------------------------------------------
-	glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
+	composite( pGL->HostFBO, input, hostViewport );
+	haveFrame = true;
+	return FF_SUCCESS;
+}
+
+//---------------------------------------------------------------------------
+// The composite, straight to the host, from the buffers as they stand.
+//---------------------------------------------------------------------------
+void Toolpath::composite( GLuint hostFBO, const FFGLTextureStruct& input, const GLint hostViewport[ 4 ] )
+{
+	glBindFramebuffer( GL_FRAMEBUFFER, hostFBO );
 	glViewport( hostViewport[ 0 ], hostViewport[ 1 ], hostViewport[ 2 ], hostViewport[ 3 ] );
 
+	const int mode                = controls::OptionIndex( params[ PT_MODE ], controls::kModeCount );
+	const double radius           = 0.5 * controls::ToolDiameterHeights( params[ PT_TOOL_DIAMETER ] ) * jobHeight;
 	const FFGLTexCoords maxCoords = GetMaxGLTexCoords( input );
 	const float angle             = controls::LightAngleRadians( params[ PT_LIGHT_ANGLE ] );
-	const float outH              = static_cast< float >( height );
+	const float outW              = static_cast< float >( input.Width );
+	const float outH              = static_cast< float >( input.Height );
 
 	glUseProgram( compositeShader.GetGLID() );
 	bindTexture( 0, input.Handle );
@@ -691,7 +824,7 @@ FFResult Toolpath::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	compositeShader.Set( "FieldUV", fieldUVx(), fieldUVy() );
 	compositeShader.Set( "MaxUV", maxCoords.s, maxCoords.t );
 	compositeShader.Set( "JobSize", static_cast< float >( jobWidth ), static_cast< float >( jobHeight ) );
-	compositeShader.Set( "OutSize", static_cast< float >( width ), outH );
+	compositeShader.Set( "OutSize", outW, outH );
 	compositeShader.Set( "Mode", mode );
 	compositeShader.Set( "FieldMode", controls::OptionIndex( params[ PT_FIELD_MODE ], controls::kFieldModeCount ) );
 	compositeShader.Set( "StockColour", params[ PT_STOCK_R ], params[ PT_STOCK_G ], params[ PT_STOCK_B ] );
@@ -704,12 +837,7 @@ FFResult Toolpath::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	compositeShader.Set( "Falloff", std::clamp( params[ PT_FALLOFF ], 0.0f, 1.0f ) );
 	compositeShader.Set( "MixAmount", std::clamp( params[ PT_MIX ], 0.0f, 1.0f ) );
 	quad.Draw();
-
-	for( int unit = 3; unit >= 0; --unit )
-		bindTexture( unit, 0 );
-	glUseProgram( 0 );
-
-	return FF_SUCCESS;
+	//The host's units, program and the rest come back with HostGLState.
 }
 
 //---------------------------------------------------------------------------
@@ -735,6 +863,7 @@ FFResult Toolpath::DeInitGL()
 	stampVAO = cornerBuffer = pieceBuffer = 0;
 	captured                              = false;
 	pathValid                             = false;
+	haveFrame                             = false;
 	return FF_SUCCESS;
 }
 
@@ -788,6 +917,11 @@ FFResult Toolpath::SetTextParameter( unsigned int index, const char* value )
 void Toolpath::SetClockScaleForTest( double scale )
 {
 	clockScale = scale;
+}
+
+void Toolpath::SetWallClockForTest( double seconds )
+{
+	testWall = seconds;
 }
 
 void Toolpath::SetPerturbForTest( int bits )

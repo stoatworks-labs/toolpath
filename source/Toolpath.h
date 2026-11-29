@@ -135,6 +135,21 @@ public:
 	/// The harness declares its clock's unit rather than leaving the voting
 	/// to infer one.
 	void SetClockScaleForTest( double scale );
+	/// Stand in for the steady clock the unit voting compares the host's
+	/// against (`tptest --clock` drives it in lockstep with the host's); a
+	/// negative value goes back to the real one.
+	void SetWallClockForTest( double seconds );
+	/// How many times the region has been grabbed (detect, flood, resolve) and
+	/// the path traced since construction: Live does both on every frame, and
+	/// a repeat of the same instant must do neither (`tptest --repeat`).
+	int GrabsForTest() const
+	{
+		return grabCount;
+	}
+	int TracesForTest() const
+	{
+		return traceCount;
+	}
 	void SetPerturbForTest( int bits );
 	/// Time the field computation with glFinish on both sides (for --bench).
 	void SetTimingForTest( bool on );
@@ -198,6 +213,9 @@ private:
 	}
 	void stamp( toolpath::PassBuffer& target, const std::vector< toolpath::path::Span >& pieces, float scaleX,
 	            float scaleY, float radius, int shape, float ringWidth, const float channel[ 4 ] );
+	/// The composite, from the buffers as they stand, into the host's
+	/// framebuffer at its own viewport. All a repeat of the same instant does.
+	void composite( GLuint hostFBO, const FFGLTextureStruct& input, const GLint hostViewport[ 4 ] );
 
 	ffglex::FFGLShader detectShader;
 	ffglex::FFGLShader blurShader;
@@ -248,6 +266,18 @@ private:
 	int millisVotes     = 0;
 	double lastNow      = -1.0;
 	int clockFrames     = 0;
+	/// Set on the frame the vote settles: the PREVIOUS frame's reading on the
+	/// host's clock, so that frame steps from the host's own last time and
+	/// not across the gap between the two clocks' origins.
+	double hostClockFrom = -1.0;
+	double testWall      = -1.0;///< SetWallClockForTest; < 0 is the real clock
+
+	//--- the same instant drawn again (Resolume's preview, output, thumbnails)
+	double lastDrawRaw = -1.0;///< the host time of the last draw that counted
+	int repeatRun      = 0;   ///< repeats in a row; past kMaxRepeats the clock has stopped
+	bool haveFrame     = false;///< the buffers hold a finished frame to composite again
+	int grabCount      = 0;
+	int traceCount     = 0;
 
 	int perturb        = 0;
 	bool timing        = false;

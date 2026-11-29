@@ -43,7 +43,26 @@
 #                   --lattice   the field IS on the working lattice: its
 #                               size, and its sign at every pixel of a
 #                               fixture a full-raster field cannot match
-#                   --negative  every one of those FAILS on a perturbed plugin
+#                   --clock     a host in milliseconds, as Resolume sends:
+#                               the unit voted right and no step taken across
+#                               the wall-to-host switch, nor a Live part
+#                               jumping on a host clock that jumps
+#                   --redraw    each instant drawn three times, as Resolume
+#                               does: the same picture, and Live's flood and
+#                               trace done once an instant, not once a draw
+#                   --alpha     premultiplied in and out: nothing lights a
+#                               transparent pixel, a soft edge is the opaque
+#                               look scaled by its alpha
+#                   --glstate   the host's GL state comes back as it was, and
+#                               none of it reaches the passes
+#                   --negative  every one of the first seven FAILS on a
+#                               perturbed plugin
+#   construct     a constructor takes microseconds and makes no folder, with
+#                 a quote in the log folder's name and without one. Arena
+#                 deletes the prototype mid-instantiate behind a slow one.
+#   repeat        the fleet's --repeat contract: 40 frames drawn once and
+#                 three times at each instant are the same PNG, Latch and
+#                 Live, and frame 39 is not (the control: the picture moves).
 #   pipe          the fleet's --pipe contract: whole frames only, an unknown
 #                 cue refused, a closed stdout a failure.
 #   sweep         does every control change the picture. A GLSL uniform whose
@@ -139,7 +158,7 @@ done
 
 for size in 320x180 1280x720; do
 	step "geometry at $size"
-	for check in distance fillet slot scallop feed latch lattice negative; do
+	for check in distance fillet slot scallop feed latch lattice clock redraw alpha glstate negative; do
 		if out=$("$TPTEST" --$check --size $size 2>&1); then
 			pass "tptest --$check: $( printf '%s\n' "$out" | grep -v '^$' | tail -1 )"
 		else
@@ -148,6 +167,57 @@ for size in 320x180 1280x720; do
 		fi
 	done
 done
+
+#---------------------------------------------------------------------------
+# --construct times the FIRST constructor in a process, so each run is a
+# process of its own: once with tptest's default log folder (a name with a
+# quote in it, which the old shell mkdir choked on) and once with a plain one.
+# TMPDIR points the default's mkdtemp at a folder this removes afterwards.
+#---------------------------------------------------------------------------
+step "construct"
+scratch=$( mktemp -d )
+for which in quoted plain; do
+	if [ "$which" = plain ]; then
+		out=$( TMPDIR="$scratch" TOOLPATH_LOG_DIR="$scratch/plain/log" "$TPTEST" --construct 2>&1 ); status=$?
+	else
+		out=$( TMPDIR="$scratch" "$TPTEST" --construct 2>&1 ); status=$?
+	fi
+	if [ "$status" -eq 0 ]; then
+		pass "tptest --construct, $which folder name: $( printf '%s\n' "$out" | grep ' us ' | sed 's/^construct: //' )"
+	else
+		fail "tptest --construct, $which folder name"
+		printf '%s\n' "$out" | sed 's/^/      /'
+	fi
+done
+rm -rf "$scratch"
+
+#---------------------------------------------------------------------------
+# Resolume draws every instant two or more times (preview, output,
+# thumbnails) with the same SetTime. 40 frames drawn once and three times at
+# each instant must be the same file, byte for byte -- and frame 39 must not
+# be, or the comparison proves nothing.
+#---------------------------------------------------------------------------
+step "repeat"
+scratch=$( mktemp -d )
+for geometry in Latch Live; do
+	[ "$geometry" = Live ] && value=1 || value=0
+	"$TPTEST" --size 320x180 --frames 40 --set "Geometry=$value" --repeat 1 --out "$scratch/once.png" >/dev/null 2>&1
+	"$TPTEST" --size 320x180 --frames 40 --set "Geometry=$value" --repeat 3 --out "$scratch/thrice.png" >/dev/null 2>&1
+	"$TPTEST" --size 320x180 --frames 39 --set "Geometry=$value" --repeat 1 --out "$scratch/before.png" >/dev/null 2>&1
+	if [ ! -s "$scratch/once.png" ] || [ ! -s "$scratch/thrice.png" ] || [ ! -s "$scratch/before.png" ]; then
+		fail "$geometry: a --repeat render wrote no file"
+	elif ! cmp -s "$scratch/once.png" "$scratch/before.png"; then
+		if cmp -s "$scratch/once.png" "$scratch/thrice.png"; then
+			pass "$geometry: 40 frames once and three times an instant are the same PNG (frame 39 differs)"
+		else
+			fail "$geometry: drawing each instant three times changed the picture"
+		fi
+	else
+		fail "$geometry: frames 39 and 40 are the same picture, so the comparison proves nothing"
+	fi
+	rm -f "$scratch"/*.png
+done
+rm -rf "$scratch"
 
 #---------------------------------------------------------------------------
 # --pipe, in the fleet's frame format. Two and a half frames in must be exactly
@@ -269,6 +339,22 @@ if [ "$(uname)" = "Darwin" ] && [ -d "$BUNDLE" ]; then
 	else
 		printf '   skipped: oxbow not built at %s\n' "$OXBOW"
 	fi
+fi
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
 fi
 
 printf '\n'

@@ -1,0 +1,226 @@
+{
+  "SW Toolpath": {
+    "uid": "TP01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0,
+        "drywet": true
+      },
+      {
+        "name": "Detect On",
+        "type": "choice",
+        "options": [
+          "Luma",
+          "Alpha",
+          "Chroma",
+          "Luma or Alpha"
+        ],
+        "default": "Luma",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Threshold",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Invert",
+        "type": "bool",
+        "default": false
+      },
+      {
+        "name": "Smooth",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.20000000298023224
+      },
+      {
+        "name": "Tool Diameter",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.43067654967308044
+      },
+      {
+        "name": "Stepover",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.18421052396297455
+      },
+      {
+        "name": "Strategy",
+        "type": "choice",
+        "options": [
+          "Outside In",
+          "Inside Out"
+        ],
+        "default": "Outside In",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Feed",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.48962000012397766
+      },
+      {
+        "name": "Geometry",
+        "type": "choice",
+        "options": [
+          "Latch",
+          "Live"
+        ],
+        "default": "Latch",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Mode",
+        "type": "choice",
+        "options": [
+          "Reveal",
+          "Engrave",
+          "Paths",
+          "Field"
+        ],
+        "default": "Reveal",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Stock Colour",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6200000047683716
+      },
+      {
+        "name": "Stock_Green",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6399999856948853
+      },
+      {
+        "name": "Stock_Blue",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6700000166893005
+      },
+      {
+        "name": "Depth",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Light Angle",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.375
+      },
+      {
+        "name": "Path Colour",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.20000000298023224
+      },
+      {
+        "name": "Path_Green",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.8500000238418579
+      },
+      {
+        "name": "Path_Blue",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Show Tool",
+        "type": "bool",
+        "default": true
+      },
+      {
+        "name": "Field Mode",
+        "type": "choice",
+        "options": [
+          "Glow",
+          "Bevel",
+          "Outline"
+        ],
+        "default": "Glow",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Distance",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Width",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5885918736457825
+      },
+      {
+        "name": "Falloff",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Mix",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      }
+    ]
+  }
+}

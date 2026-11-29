@@ -35,7 +35,10 @@
 namespace toolpath::diag
 {
 
-/// Open the log file and record the plugin build, once per process.
+/// Make the log folder, name the log file and record the plugin build, once
+/// per process. Called from InitGL, never from a constructor: a constructor
+/// must take microseconds (Arena 7.29 deinitialises one instance on another
+/// thread while it constructs the next), and this touches the disk.
 void init();
 
 void info( const std::string& message );

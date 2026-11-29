@@ -325,6 +325,16 @@ void main()
 
 //---------------------------------------------------------------------------
 // 8. composite.
+//
+// An effect's input and output are PREMULTIPLIED. So light added on top of
+// the clip -- a wall catching the light, the bevel's highlight, the Paths
+// tint -- is scaled by the alpha it lands on: over a transparent pixel there
+// is nothing to light, and over a soft edge only that much. What is DRAWN --
+// the passes, the rapids, the tool's ring, an outline -- goes over the clip,
+// colour and coverage both, so a line over transparency is a line and not
+// light with no alpha under it. Glow adds light by design, at an alpha of at
+// least its own strength. On an opaque clip every one of these is the
+// picture it was before.
 //---------------------------------------------------------------------------
 const char* const kCompositeBody = R"(
 uniform sampler2D InputTexture;
@@ -421,7 +431,7 @@ void main()
 			float k      = 1.0 + 3.0 * Falloff;
 			float slope  = ( d > Offset && d < Offset + Band ) ? k * pow( 1.0 - u, k - 1.0 ) : 0.0;
 			float shade  = Depth * 0.5 * slope * dot( fieldGradient( uv, 0.25 * Band * JobSize.y / OutSize.y ), LightDir );
-			rgb          = clip.rgb * ( 1.0 + shade ) + vec3( max( shade, 0.0 ) * 0.25 );
+			rgb          = clip.rgb * ( 1.0 + shade ) + vec3( max( shade, 0.0 ) * 0.25 * clip.a );
 		}
 		else
 		{
@@ -429,7 +439,7 @@ void main()
 			float soft = max( Falloff * 0.5 * Band, 0.5 );
 			float a    = clamp( ( 0.5 * Band - abs( -d - Offset ) ) / soft + 0.5, 0.0, 1.0 );
 			rgb        = mix( clip.rgb, PathColour, a );
-			alpha      = max( clip.a, a );
+			alpha      = clip.a + a * ( 1.0 - clip.a );
 		}
 	}
 	else
@@ -441,8 +451,8 @@ void main()
 		if( Mode == 0 )
 		{
 			//Reveal: opaque stock, and the clip where the tool has been.
-			rgb   = mix( StockColour, clip.rgb, cut ) + vec3( 1.2 * Depth * wall * cut );
 			alpha = mix( 1.0, clip.a, cut );
+			rgb   = mix( StockColour, clip.rgb, cut ) + vec3( 1.2 * Depth * wall * cut * alpha );
 		}
 		else if( Mode == 1 )
 		{
@@ -453,18 +463,23 @@ void main()
 			float fromWall = fieldJob( uv );
 			float bevel    = cut * ( 1.0 - clamp( fromWall / max( ToolRadius * 2.0, 1.0 ), 0.0, 1.0 ) );
 			float lit      = dot( fieldGradient( uv, 0.25 * ToolRadius ), LightDir );
-			rgb = clip.rgb * ( 1.0 - 0.45 * Depth * cut ) + vec3( 1.2 * Depth * wall * cut ) + clip.rgb * ( 0.6 * Depth * bevel * lit );
+			rgb = clip.rgb * ( 1.0 - 0.45 * Depth * cut ) + vec3( 1.2 * Depth * wall * cut * clip.a ) + clip.rgb * ( 0.6 * Depth * bevel * lit );
 		}
 		else
 		{
 			//Paths: the CAM preview. The clip dimmed, what is cut tinted,
 			//the cutting moves solid and the rapids faint.
-			rgb = clip.rgb * 0.35 + PathColour * ( 0.18 * cut );
+			rgb = clip.rgb * 0.35 + PathColour * ( 0.18 * cut * clip.a );
 			rgb = mix( rgb, PathColour, over.r );
 			rgb = mix( rgb, PathColour * 0.55, 0.7 * over.g );
 		}
 
 		rgb = mix( rgb, vec3( 1.0 ), over.b );//the tool
+
+		//What is drawn goes over what it covers, coverage and all: one minus
+		//the product of what each mark leaves uncovered, added to the alpha.
+		float drawn = Mode == 2 ? 1.0 - ( 1.0 - over.r ) * ( 1.0 - 0.7 * over.g ) * ( 1.0 - over.b ) : over.b;
+		alpha       = alpha + drawn * ( 1.0 - alpha );
 	}
 
 	vec4 effect = vec4( rgb, alpha );

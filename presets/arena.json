@@ -1,0 +1,107 @@
+{
+  "SW Toolpath": {
+    "kind": "effect",
+    "uid": "TP01",
+    "keep": [
+      "Detect On",
+      "Threshold",
+      "Invert",
+      "Smooth",
+      "Mix",
+      "Opacity"
+    ],
+    "presets": [
+      {
+        "name": "Brass Plate",
+        "params": {
+          "Mode": "Reveal",
+          "Stock Colour": 0.71,
+          "Stock_Green": 0.56,
+          "Stock_Blue": 0.26,
+          "Tool Diameter": 0.5566,
+          "Stepover": 0.1842,
+          "Strategy": "Inside Out",
+          "Feed": 0.6262,
+          "Depth": 0.7,
+          "Light Angle": 0.375,
+          "Show Tool": true,
+          "Geometry": "Latch"
+        }
+      },
+      {
+        "name": "Roughing Pass",
+        "params": {
+          "Mode": "Reveal",
+          "Stock Colour": 0.62,
+          "Stock_Green": 0.64,
+          "Stock_Blue": 0.67,
+          "Tool Diameter": 0.646,
+          "Stepover": 0.6316,
+          "Strategy": "Outside In",
+          "Feed": 0.7268,
+          "Depth": 0.6,
+          "Light Angle": 0.375,
+          "Show Tool": true,
+          "Geometry": "Latch"
+        }
+      },
+      {
+        "name": "CAM Preview",
+        "params": {
+          "Mode": "Paths",
+          "Path Colour": 0.2,
+          "Path_Green": 0.85,
+          "Path_Blue": 1.0,
+          "Tool Diameter": 0.4307,
+          "Stepover": 0.3684,
+          "Strategy": "Outside In",
+          "Feed": 0.4896,
+          "Show Tool": true,
+          "Geometry": "Latch"
+        }
+      },
+      {
+        "name": "Engraved",
+        "params": {
+          "Mode": "Engrave",
+          "Tool Diameter": 0.3413,
+          "Stepover": 0.2632,
+          "Strategy": "Outside In",
+          "Feed": 0.8067,
+          "Depth": 0.8,
+          "Light Angle": 0.375,
+          "Show Tool": false,
+          "Geometry": "Latch"
+        }
+      },
+      {
+        "name": "Neon Outline",
+        "params": {
+          "Mode": "Field",
+          "Field Mode": "Outline",
+          "Distance": 0.08,
+          "Width": 0.4114,
+          "Falloff": 0.3,
+          "Path Colour": 1.0,
+          "Path_Green": 0.2,
+          "Path_Blue": 0.8,
+          "Geometry": "Live"
+        }
+      },
+      {
+        "name": "Edge Glow",
+        "params": {
+          "Mode": "Field",
+          "Field Mode": "Glow",
+          "Distance": 0.0,
+          "Width": 0.7658,
+          "Falloff": 0.7,
+          "Path Colour": 1.0,
+          "Path_Green": 0.6,
+          "Path_Blue": 0.2,
+          "Geometry": "Live"
+        }
+      }
+    ]
+  }
+}
