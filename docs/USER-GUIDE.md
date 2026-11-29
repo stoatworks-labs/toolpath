@@ -18,7 +18,7 @@ tool and hasn't been touched. The small dark ring beside the white disc is where
 when the job was grabbed: the disc has moved on, and the tool's still cutting where it used to
 be.*
 
-> **Before you rely on this:** it's released at **v0.1.0**, and it's still early days. The
+> **Before you rely on this:** this is **v0.1.1**, and it's still early days. The
 > machining is measured rather than taken on trust, by a harness that drives the real plugin class
 > and reads each claim back out of the plugin's own distance field or out of the picture:
 >
@@ -36,12 +36,15 @@ be.*
 > Eight faults planted on purpose are shown to make those checks fail, and all 25 controls are
 > shown to change the picture.
 >
-> It has **never been loaded into Resolume on macOS**. The one host it's run in there is the
-> fleet's own test host, `oxbow`, for 120 frames. On Windows, a build of v0.1.0 loads, registers
-> and renders in Resolume Arena 7.27.1, with every control matching what the plugin declares, but
-> that was on software rendering, so it says nothing about a GPU. Some controls couldn't be shown
-> moving there at the gate's thumbnail size, and which ones changed from run to run; the harness
-> sweep shows every one of them live. Try it on a spare layer before you put it in a show.
+> On macOS, Resolume has only checked v0.1.1's presets: in Resolume Arena 7.29 it loads, all six
+> presets are listed and each recalls exactly through Arena's REST API, and each was drawn there
+> as a still on a test picture, never watched moving. Apart from that, the one host it's run in
+> there is the fleet's own test host, `oxbow`, for 120 frames. On Windows, a build of v0.1.0
+> loads, registers and renders in Resolume Arena 7.27.1, with every control matching what the
+> plugin declares, but that was on software rendering, so it says nothing about a GPU. Some
+> controls couldn't be shown moving there at the gate's thumbnail size, and which ones changed
+> from run to run; the harness sweep shows every one of them live. v0.1.1 on Windows:
+> WINDOWS_PENDING. Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
 
@@ -144,8 +147,20 @@ the tool covers 648 px of path a second in a 1080p composition, whether that com
 30 fps or 60. A frame that takes longer than a quarter of a second to arrive only moves the tool
 on by a quarter of a second's worth.
 
-The tool follows the clock Resolume gives the plugin. I haven't yet seen what that clock does
-to a job in progress in Resolume when a clip is retriggered or the composition is paused.
+The tool follows the clock Resolume gives the plugin. For the first few frames after it loads, the
+plugin runs on its own steady clock while it works out whether Resolume counts time in seconds or
+milliseconds, then it switches to Resolume's. From v0.1.1 the switch is just another frame; before,
+the tool leapt a quarter of a second ahead there. A jump in Resolume's time is taken the same way
+in Live as in Latch: a step back holds the tool where it is, and a jump forward moves it on a
+quarter of a second at most. Before v0.1.1, Live's cut was thrown forward or back by the whole
+jump.
+
+Resolume draws each frame more than once, for its preview, its output and its thumbnails, at the
+same time. From v0.1.1 only the first draw of a frame moves the tool or does any work; the others
+show the same picture again.
+
+I haven't yet seen what Resolume's clock does to a job in progress in Resolume when a clip is
+retriggered or the composition is paused.
 
 ---
 
@@ -162,7 +177,8 @@ to a job in progress in Resolume when a clip is retriggered or the composition i
 - **Live** takes the region from **every** frame, plans a new job every frame, and cuts the
   current job's path from its start as far as Feed has taken the tool since the sweep began. The
   pocket follows the clip. When the tool reaches the end, the finished part holds for one second
-  and the sweep starts again.
+  and the sweep starts again. "Every frame" means once a frame: from v0.1.1 it isn't done again
+  for each of the views Resolume draws of that frame.
 
 An effect can't see a clip being retriggered, so Latch doesn't re-grab when one is. Press
 Restart.
@@ -254,10 +270,21 @@ What the output looks like.
 
 | Mode | What you see |
 | --- | --- |
-| **Reveal** | The default. The frame is solid **Stock Colour**; wherever the tool has cut, the clip shows through, with the walls of the cut shaded by the light. Uncut stock is opaque, whatever the clip's alpha. |
-| **Engrave** | The clip everywhere, with the cut sunk into it: the floor of the cut darkened, its walls catching the light or in shadow, and within a tool diameter of the pocket's own wall the floor rising in a bevel. |
-| **Paths** | The CAM preview. The clip dimmed to about a third, every cutting pass drawn as a line in **Path Colour**, the rapids as fainter, darker lines, and what has been cut so far tinted with Path Colour. |
+| **Reveal** | The default. The frame is solid **Stock Colour**; wherever the tool has cut, the clip shows through, with the walls of the cut shaded by the light. Uncut stock is opaque, whatever the clip's alpha. Where the clip shows through it keeps its own alpha, and the light on the walls is scaled by it. |
+| **Engrave** | The clip everywhere, with the cut sunk into it: the floor of the cut darkened, its walls catching the light or in shadow, and within a tool diameter of the pocket's own wall the floor rising in a bevel. The light on the walls is scaled by the clip's alpha. |
+| **Paths** | The CAM preview. The clip dimmed to about a third, every cutting pass drawn as a line in **Path Colour**, the rapids as fainter, darker lines, and what has been cut so far tinted with Path Colour. The tint is scaled by the clip's alpha; the passes and rapids are drawn over it, solid over transparency too. |
 | **Field** | No machining. A glow, bevel or outline straight from the distance field, set by the Field group. The tool does not move in Field mode: a latched job pauses, and carries on when you switch back. |
+
+**Over a keyed or transparent clip.** Resolume hands an effect its clip with the colour already
+multiplied by the alpha (premultiplied), and adds whatever colour comes back over the layers
+beneath. So from v0.1.1, light the plugin adds on top of the clip (the lit walls in Reveal and
+Engrave, the tint in Paths, the highlight on Field's Bevel) is scaled by the alpha it lands on:
+over a fully transparent part of the clip there's nothing to light, and over a soft edge only that
+much. What's drawn (the passes, the rapids, the tool's ring and Field's Outline) goes over the
+clip, colour and coverage both, so it's solid over transparency. Glow still adds light, by design.
+Before v0.1.1, Engrave, Paths, Bevel, and Reveal with Invert lit transparent areas, which showed as
+a haze over the layer below, and the marks were colour with nothing under them. On an opaque clip
+nothing changed.
 
 **Stock Colour** — the colour of the uncut stock in Reveal; aluminium grey (0.62, 0.64, 0.67) by
 default. It's declared as a colour, so a host can show it as a swatch. Only Reveal uses it.
@@ -277,7 +304,8 @@ Colour.
 
 **Show Tool** — on by default. Draws the tool as a white ring its own diameter wide, where it is
 now, in Reveal, Engrave and Paths. It's never drawn in Field mode. When a latched job is finished,
-the ring rests at the end of the path.
+the ring rests at the end of the path. The ring is solid over a transparent part of the clip
+(from v0.1.1).
 
 ---
 
@@ -293,8 +321,8 @@ Live, or catches up once each time you press Restart.
 | Field Mode | What it draws |
 | --- | --- |
 | **Glow** | The default. Path Colour added to the clip **outside** the region, starting Distance out from its edge (solid between the edge and there) and falling away over about Width. Nothing is added inside the region. The glow also raises the output's alpha where it is drawn. |
-| **Bevel** | **Inside** the region, a slope Width wide starting Distance in from the edge, lit from Light Angle, as strong as Depth says. The clip's own colours are shaded; nothing is added. |
-| **Outline** | A line in Path Colour, Width wide, Distance outside the region's edge. It raises the output's alpha where it is drawn. |
+| **Bevel** | **Inside** the region, a slope Width wide starting Distance in from the edge, lit from Light Angle, as strong as Depth says. The clip's own colours are shaded, and the side facing the light gets a faint white highlight on top, scaled by the clip's alpha. |
+| **Outline** | A line in Path Colour, Width wide, Distance outside the region's edge. It's drawn over the clip, coverage and all, so it raises the output's alpha where it is drawn and is solid over transparency. |
 
 **Distance** — 0 to 25% of the frame height, linear; **0** by default. How far from the region's
 edge the effect starts: outwards for Glow and Outline, inwards for Bevel.
@@ -315,6 +343,45 @@ it softens the line's edges; at 0 they are as hard as a pixel allows.
 **Mix** — the effect against the untouched clip; 1 by default. Zero is the clip as it arrived.
 The job keeps running underneath whatever Mix says, so bringing Mix back up shows the part as it's
 been cut all along.
+
+---
+
+## Presets in Resolume's preset menu
+
+From v0.1.1, Resolume's own preset menu, the dropdown at the top of the effect's panel, has six
+for SW Toolpath. Toolpath has no Preset control of its own, so all six are Arena-only:
+
+- **Brass Plate**: Reveal through brass-coloured stock, cleared **Inside Out** with a 6% tool at
+  a stepover of 0.45, Feed 1.2 frame heights a second, Depth 0.7, the tool shown.
+- **Roughing Pass**: Reveal through the aluminium-grey stock with a big 8% tool at a stepover of
+  **1.3** diameters, so ridges of stock stand between the passes, Feed 2, Depth 0.6.
+- **CAM Preview**: Paths, the passes in cyan, a 4% tool at a stepover of 0.8, the default Feed,
+  the tool shown.
+- **Engraved**: Engrave with a fine 3% tool at a stepover of 0.6, Feed 3, Depth 0.8, the tool
+  hidden.
+- **Neon Outline**: Field, **Outline** in magenta, a line 1% of the frame's height thick and 2%
+  out from the shape, Falloff 0.3.
+- **Edge Glow**: Field, **Glow** in orange, starting right at the shape's edge and falling away
+  over about 4% of the frame's height, Falloff 0.7.
+
+`presets/arena.json` in the source has the exact names and values; the control sections above say
+what those values do. Every control a preset doesn't name goes back to its default, so a preset
+gives the same look whatever you had before.
+
+The four machining looks use **Latch**, so each cuts the shape the clip had when the job was
+grabbed. Picked while a latched job is running, one re-plans that job and carries on from the same
+point, as changing Tool Diameter, Stepover or Strategy by hand does, so press **Restart** to start
+afresh on the clip as it is now. The two Field looks use **Live**, so they follow the clip as it
+plays, and Live costs about 5–7 ms a frame (see Performance).
+
+There's nothing to install. The first time Arena or Avenue loads Toolpath, it writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Toolpath/` (Avenue's own folders in Avenue)
+before Resolume reads that folder, so they're there on the first launch. Loaded anywhere but
+Resolume, it writes nothing. No preset touches the Region group (**Detect On**, **Threshold**,
+**Invert**, **Smooth**), because that's what makes the pocket out of your particular clip, or
+**Mix**, or Arena's own Opacity. Toolpath only replaces a preset it wrote and you haven't changed:
+edit one and yours stays, delete one and it stays gone. Delete the whole folder to get them all
+back. Set the environment variable `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
 
 ---
 
@@ -374,6 +441,12 @@ that's a little over half of a 60 fps frame, the bigger share of it on the CPU. 
 was measured on the test card's handful of clean shapes. A thresholded piece of real footage with
 lots of specks makes more outlines, and I haven't measured what that costs.
 
+Those are the cost of one draw. Resolume draws each frame more than once, for its preview, its
+output and its thumbnails. Before v0.1.1, Live paid its whole cost on every one of those draws,
+two or more times a frame, so at 4K it could take more than a whole 60 fps frame in Resolume. From
+v0.1.1 only the first draw of a frame does the work, and the others just composite the picture
+again: in the harness, a 720p frame of Live drawn three times came down from 14.4 ms to 5.3 ms.
+
 The buffers the plugin keeps come to up to about 29 MB at 1080p and 103 MB at 4K, worked out from
 what it allocates rather than measured. Nothing was timed inside Resolume, and nothing was timed
 on Windows.
@@ -427,7 +500,17 @@ part, and press Restart.
 and that Width isn't at the very bottom. A Bevel needs Depth above 0.
 
 **Frame rate drops.** Live at 4K, or a sweep of Tool Diameter or Stepover in progress. Use Latch
-where the clip doesn't need following.
+where the clip doesn't need following. Before v0.1.1, Live did its whole job again for every view
+Resolume drew of a frame, so it cost two or three times as much in Resolume: if you're on v0.1.0,
+update.
+
+**A haze, or lit walls, over the transparent part of a keyed clip.** From v0.1.1 it shouldn't
+happen: only Glow adds light there, and that's meant. If Reveal, Engrave, Paths or Bevel still
+light a transparent area, it's a bug worth reporting, with the host and version.
+
+**The tool jumps a little way along a moment after the effect loads.** From v0.1.1 it shouldn't.
+That was the plugin switching to Resolume's clock, and it moved the tool a quarter of a second on.
+If you still see it, it's a bug worth reporting.
 
 **SW Toolpath isn't in the effects browser.** Check the folder under Installing, and that
 Resolume was restarted.
@@ -441,17 +524,24 @@ Windows  %LOCALAPPDATA%\toolpath\logs\toolpath.YYYY-MM-DD.log
 ```
 
 It records the plugin's build at load, the GL vendor, renderer and version, which shader failed
-if one did, a buffer that could not be allocated, and at frame 60 the host's clock reading and
-the unit the plugin has settled on for it.
+if one did, a buffer that could not be allocated, at frame 60 the host's clock reading and the
+unit the plugin has settled on for it, and, in Resolume, what the preset installer wrote. From
+v0.1.1 the folder and the file are made with the first line logged, not by a shell command when
+Resolume creates the effect, and on macOS an apostrophe in your home folder's name no longer stops
+the log being written.
 
 ---
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS**, and on a Mac nothing has driven the controls in a
-  host. I haven't tested how the 25 controls in five groups, the colour swatches and the Restart
-  button look in the inspector, what Resolume's clock does to a latched job across a clip
-  retrigger, or whether a Live job at 4K keeps up inside Resolume's own frame.
+- **On macOS, Resolume has only checked the presets.** In Arena 7.29, v0.1.1 loads, all six
+  presets are listed and each recalls exactly through Arena's REST API, and each was drawn as a
+  still on a test picture; none was watched moving. Nobody has worked it in Arena's own window. I
+  haven't tested how the 25 controls in five groups, the colour swatches and the Restart button
+  look in the inspector, what Resolume's clock does to a latched job across a clip retrigger, or
+  whether a Live job at 4K keeps up inside Resolume's own frame. The v0.1.1 fixes (Live's work
+  once a frame, the clock switch, keyed clips, the graphics state) are proven by the offline
+  harness, not in Resolume. v0.1.1 on Windows: WINDOWS_PENDING.
 - **Only ever measured on synthetic images.** The only footage it has seen is Resolume's bundled
   demo clips, through the offline harness, for the
   [project video](https://www.youtube.com/watch?v=awPH12ObwPU).
@@ -470,7 +560,8 @@ the unit the plugin has settled on for it.
 - **Latch can't see a clip retrigger.** Press Restart.
 - **Only ever measured on one Apple silicon Mac.** The macOS build contains an Intel slice, and
   nothing here says it has been run.
-- **No presets** and no OpenFX version.
+- **No Preset control.** The six presets are only in Resolume's own preset menu (see *Presets in
+  Resolume's preset menu*). No OpenFX version.
 - **There's a browser demo** at [toolpath-demo.stoatworks-labs.com](https://toolpath-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin itself: the shaders run in WebGL2 and any CPU
   half is rewritten in JavaScript. The page lists what it doesn't reproduce.

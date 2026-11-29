@@ -20,6 +20,11 @@ physical rate, rebate for the harness, `--pipe`, verify and the negative control
 slowscan for `--offline`, `--allow-no-gl` and the CI shape, bassalt for colour
 triples, readout (by way of rebate) for the host clock.
 
+Released at **v0.1.0** on 2026-09-23. **v0.1.1** adds Arena-native presets (six,
+"Arena-native presets (v0.1.1)" below) and the fixes under "Resolume's habits,
+found for v0.1.1" in the traps. On macOS Resolume has only checked its presets;
+v0.1.1 on Windows: WINDOWS_PENDING.
+
 ---
 
 ## The one idea
@@ -84,8 +89,13 @@ The pipeline:
 | `source/Path.{h,cpp}` | The CAM half, no GL: `TraceLevels` (marching squares, all levels, one pass), `SharpenCorners`, `SimplifyLoop` (Douglas–Peucker), `Order` (the pocket forest), `PositionAt`, `CutSpans`. `TracePerturb` hooks. |
 | `source/Shaders.{h,cpp}` | The ten shaders: detect, blur, seed, flood, resolve, sample, stamp (vertex and fragment), composite, and the shared vertex shader. |
 | `source/PassBuffer.*` | A texture and a framebuffer, any format, no depth. Not an FFGLFBO (see the traps). |
-| `source/Toolpath.{h,cpp}` | The plugin: parameters, the clock, the flood schedule, Latch and Live, the stamps, the composite, the test hooks. |
-| `source/Diag.{h,cpp}` | A log file, for the shader that will not compile. |
+| `source/Toolpath.{h,cpp}` | The plugin: parameters, the clock, the flood schedule, Latch and Live, the stamps, the composite, the repeat guard, the test hooks. |
+| `source/GLState.h` | `HostGLState`: the host's GL state saved on entry to InitGL and ProcessOpenGL and put back on every way out; blend, depth, scissor and cull off and the pixel buffers unbound while the passes draw. |
+| `source/Diag.{h,cpp}` | A log file, for the shader that will not compile. Opened by InitGL, never the constructor. |
+| `source/ArenaPresets.{h,cpp}`, `cmake/ArenaPresets.cmake` | The fleet kit's installer and embedder, vendored by its `sync.sh`: never edited here. |
+| `presets/arena.json` | The six Arena presets, written by hand (no Preset control to generate them from). |
+| `presets/arena/` | Their XML, built by the kit's `arena_presets.py build` and compiled in (`arena_presets_embed(toolpath_core … TP01)`). |
+| `presets/arena-schema.json` | Arena's own names, ranges and choice values for every control (`arena_presets.py harvest`). |
 | `tools/tptest/` | The offline harness: renders, measures, benchmarks, pipes, dumps shaders. |
 | `tools/sweep.py` | No control is silently dead. |
 | `tools/check-shaders.sh` | glslc over the dumped shaders, for verify.sh and CI alike. |
@@ -98,6 +108,8 @@ Per frame: **detect → [blur ×2] → seed → flood ×N → resolve**, all on 
 **sample + readback + trace +
 order** (when the job or the tool changes) → **stamp** (the new pieces in Latch, the
 whole prefix in Live) → **overlay** (lines and the tool) → **composite** to the host.
+A repeat of the same instant (from v0.1.1) is the composite alone, from the buffers
+as they stand.
 
 ---
 
@@ -235,11 +247,97 @@ everywhere the tool has been. Swept 0 against 180 degrees, and in the Paths prev
 The mutation below was applied to a clean, committed tree and reverted with
 `git checkout`; nothing uncommitted was lost with it.
 
+### Resolume's habits, found for v0.1.1
+
+Each was a real defect in v0.1.0, and each has a check that shows it.
+
+**Resolume draws every instant two or more times** (preview, output, thumbnails),
+SetTime repeating the same time. Latch steps nothing per call (the tool moves by
+Feed × dt, and dt is 0), so the pictures were already right. But Live grabbed the
+region, flooded it, read the field back, traced, ordered and re-cut the part on
+every draw: two draws an instant were two whole jobs, 13 ms at 720p and 18 ms at 4K
+against a 16.7 ms frame. `--redraw` counted 120 grabs for 40 instants drawn three
+times on v0.1.0's code, and 40 now; an instant drawn three times at 720p cost 14.4
+ms then and 5.3 now. The guard is the fleet's (`kRepeatSeconds` 0.0005,
+`kMaxRepeats` 8), judged on the host's raw time in the settled unit (as seconds
+until the vote, the strict reading). A repeat composites the buffers as they stand
+(`composite()`) and **returns before `nowSeconds()`**, so it casts no clock vote,
+moves no `lastNow` and steps nothing. Put any new per-frame work after the guard,
+or it runs on every repeat. More than 8 in a row is a stopped clock and every draw
+counts again, so Live still follows the clip on a host whose clock stands still
+(`--redraw`'s stopped case: 12 draws an instant, 4 grabs). `haveFrame` is false
+until a draw has finished a frame, so a draw that failed or returned early is never
+the one repeated.
+
+**The wall-to-host switch stepped across two clocks' origins.** Until the unit is
+voted the tool runs on the steady clock (wall time since the first frame). On the
+frame the vote settled, `now − lastNow` was the gap between that and Resolume's
+clock, about 88,113 s in on Arena 7.29: Latch took the 0.25 s clamp of it (the tool
+leapt a quarter-second ahead) and Live's sweep, timed from a start on the wall
+clock, jumped to wherever a day of feed modulo the job's cycle lands. The vote now
+records `hostClockFrom`, the previous frame's raw time in the settled unit, and
+ProcessOpenGL **rebases on that frame**: `lastNow` moves onto the host's clock and
+`liveStart` shifts with it. **And Live's start moves by `step − dt`** whenever the
+clamp or a backward step means Latch did not take the whole step: Live is timed
+from its start, not stepped, so a 10 s jump threw the cut the whole 10 s and a step
+back held it at the start until the clock caught up. `--clock` drives a ms host and
+a seconds one from 88,113.55 s with the steady clock in lockstep
+(`SetWallClockForTest`), so the votes are exact on a loaded machine, then steps the
+host back 60 s (frame 20) and forward 10 s (frame 26). On v0.1.0's code the switch
+frame moved the tool 22.5 px where 1.5 was due, and Live's jump 901.5 px for 22.5;
+now the worst frame is 2.3e-9 px off.
+
+**The host's GL state was reset, not restored, and the host's state reached the
+passes.** v0.1.0 left the composite's four texture units bound to nothing, unit 0
+active, no program, vertex array or array buffer (the `ffglex::Scoped*` helpers and
+the stamp's own unbinding reset to 0), blending off and the blend equation at
+FUNC_ADD whatever the host had (the stamp's MAX blend is switched by hand), the
+clear colour at the last `PassBuffer::Clear`'s, the pack alignment at 4 after the
+trace readback, and the host's read framebuffer replaced by its draw one. The other
+way round, a host's blending, depth test, scissor or culling turned a full-screen
+pass into something else, a bound pixel-pack buffer turned the trace grid's
+readback pointer into an offset into it (a pack row length sheared the rows), and a
+bound unpack buffer turned every allocation's null into an offset. **`HostGLState`
+(`GLState.h`) wraps InitGL and ProcessOpenGL**: it saves everything those touch
+(the viewport too) on entry, restores it on every way out (an allocation failure
+returns early), and while the passes draw keeps blend, depth, scissor and cull off
+and the pixel buffers unbound. `--glstate` dirties all of it before every frame and
+wants it back, and the picture identical to a clean state's.
+
+**The constructor ran a shell.** `diag::init` did `std::system( "mkdir -p '…'" )`
+and wrote the log's first line from the constructor: 3.2–4.5 ms (11–13 µs now), and a quote in the
+path ended the shell's quoting, so no folder and no log. Arena 7.29 deinitialises
+one instance on another thread while it constructs the next, and the SDK's
+prototype can be deleted mid-instantiateGL behind a slow constructor. **Never call
+`diag::init` from the constructor**: InitGL calls it, and it makes the folder with
+mkdir(2), a component at a time. The one exception is the preset installer's
+logger, `presetLog`, which opens the log if `installBundled` has a line to write:
+inside Arena or Avenue only, once per process. `--construct` must run alone, in its
+own process (only the process's first constructor shows the cost): 50
+constructions, the first under 1 ms, no folder, and the log there after InitGL.
+verify.sh runs it with a quote in the folder's name and without.
+
+**Over transparency it added light and drew nothing solid.** An effect's input and
+output are premultiplied in Resolume. The composite added light at full strength:
+the lit walls in Reveal (a cut into a transparent part, as with Invert) and Engrave,
+Paths' tint, Bevel's highlight. Light with no alpha under it is added to the layer
+below, a haze. And the marks (passes, rapids, the tool's ring) added no coverage,
+and Outline took `max( clip.a, a )`. Now added light is scaled by the alpha it lands
+on, and what is drawn goes over the clip, coverage and all: `alpha + drawn × (1 −
+alpha)`, drawn being one minus the product of what each mark leaves uncovered (the
+passes, the rapids at 0.7 and the tool in Paths; the tool alone in Reveal and
+Engrave), and Outline `clip.a + a (1 − clip.a)`. Glow adds light by design and stays
+additive. An opaque clip's picture is unchanged but for one 8-bit value on one pixel
+of the card (GLSL rounding of the reordered expression). `--alpha` measures it on a
+keyed card against its opaque twin.
+
 ### Inherited from the fleet, and all still true here
 
-`ScopedFBOBinding` does not restore the viewport (the host's is captured first and
-put back before the composite); every `ffglex::Scoped*` clears to 0 on exit, so every
-allocation happens before this frame binds anything; `SetParamInfo` clamps a STANDARD
+`ScopedFBOBinding` does not restore the viewport, and every `ffglex::Scoped*` clears
+to 0 on exit rather than restoring: from v0.1.1 `HostGLState` captures the host's
+viewport first (put back before the composite) and restores every binding they
+clear on the way out. Every allocation still happens before this frame binds
+anything; `SetParamInfo` clamps a STANDARD
 default into 0..1 before `SetParamRange` can widen it; the core is an **OBJECT**
 library; `SetTextParameter` must return `FF_SUCCESS` for the About block; the harness
 drives a synthetic clock; `nm | grep -q` fails under pipefail when grep succeeds; an
@@ -288,9 +386,10 @@ control, a CPU re-computation — not by reading it.
 
 ## Would this hold on another rasteriser, at another raster?
 
-One line per check. Every tolerance is derived, not fitted; every check ran at
-320×180 and 1280×720 in `verify.sh`, and at 640×480, 333×187 and 1920×1080 by hand
-(`--distance` also once at 3840×2160). k is `kFieldScale`, 2: every check runs on
+One line per check. Every tolerance is derived, not fitted; every geometry check
+runs at 320×180 and 1280×720 in `verify.sh`, and v0.1.0's ran at 640×480, 333×187
+and 1920×1080 by hand (`--distance` also once at 3840×2160). The v0.1.1 host checks
+are recorded only at verify.sh's rasters. k is `kFieldScale`, 2: every check runs on
 the field's lattice, and the checks that read the pocket's walls read them where
 the lattice put them (`latticeEdge`, the majority rule derived in the harness).
 
@@ -312,6 +411,12 @@ the lattice put them (`latticeEdge`, the majority rule derived in the harness).
 | `--march` circles (no GL) | traced points of a cone's levels against their circles | **cell²/(8ρ)**: linear interpolation of a distance along a cell edge, second derivative ≤ 1/ρ | a fixed grid; no GL |
 | `--march` corners (no GL) | a rectangle's inset contour, every point and every corner | **one float ULP** of the largest sample (38.5: 3.8e-6): the grid is float | a fixed grid; no GL |
 | `--exact` (no GL) | the reference EDT against brute force | **exact**, in doubles of integers | random small masks |
+| `--clock` (v0.1.1) | the tool's timeline τ (`TauForTest`) frame to frame, 32 frames, a ms host and a seconds host from 88,113.55 s, Latch and Live, the unit voted (nothing declared), a 60 s step back at frame 20 and a 10 s jump at 26 | **1e-6 of a frame's step**: τ is double and a host time of ~1e8 ms has a double ULP of 1.5e-8 ms. Want Feed/fps a frame, 0 for the step back, Feed × 0.25 for the jump, and the job must outlast the run | none: clock arithmetic, no pixels |
+| `--redraw` (v0.1.1) | 40 frames of the moving card drawn three times at one SetTime against drawn once: Live and Latch in Reveal, Live in Paths, the tool shown; Live's grabs and traces; 12 draws at one time | **exact**, float for float, and frame 39 must differ from 40 or the comparison sees nothing; grabs 40 (Live) or 1 (Latch) for 40 frames; 4 a frame for 12 draws (one, then every draw past 8). The cost of an instant is printed, not judged: the GPU is shared | its rasters; the guard is on host time, not pixels |
+| `--alpha` (v0.1.1) | a keyed card (transparent, a white rectangle whose outer band fades to alpha 0.01 over 4% of the height, premultiplied) and its opaque twin, 20 frames, Depth 1, black stock, every mode, Invert off and on | over full transparency each channel ≤ alpha; the soft edge in Engrave, Paths and Bevel, tool hidden, alpha × the twin to **1e-5**; Outline over the soft edge covered by its alpha | premultiplied arithmetic; any rasteriser |
+| `--glstate` (v0.1.1) | every item of state the passes touch set to a non-default before each ProcessOpenGL and read after, four frames each of Live in Paths and Latch in Engrave; the picture against a clean state's; InitGL with all of it dirty | **exact**: state is equal or it is not; pictures float for float | this driver only; state restoration is API, not raster |
+| `--construct` (v0.1.1) | 50 constructions in a fresh process, `TOOLPATH_LOG_DIR` naming a folder that does not exist yet (with a quote in its name unless set; verify.sh runs both) | first **under 1 ms**; no folder made by any constructor; after InitGL the log there, saying the plugin loaded | none (GL only for the InitGL at the end) |
+| repeat (verify.sh, v0.1.1) | `--frames 40` drawn once and `--repeat 3`, Latch and Live, against `--frames 39` | `cmp` of the PNGs: equal, and frame 39 different | 320×180 |
 
 Deliberately NOT relied on: exact cancellation (`--distance` compares to 6 ULP, not
 equality), a free circle fit on a short arc, the order in which a driver visits
@@ -335,7 +440,9 @@ software rasteriser: CI would run them there if its runner could make a 4.1 cont
 
 `tptest --negative` runs eight, and `--perturb BITS` runs any check verbosely against
 one. Each perturbs the *plugin* — a `Perturb` bit the shipped plugin carries at zero
-— never the harness's expectation. At 320×180:
+— never the harness's expectation. The v0.1.1 host checks (`--clock`, `--redraw`,
+`--alpha`, `--glstate`, `--construct`) have no bit of their own; where the traps
+above give v0.1.0's figures, they are from runs against v0.1.0's code. At 320×180:
 
 | perturbation | what fails |
 | --- | --- |
@@ -416,7 +523,10 @@ What the page does differently, each forced and each said on the page:
   page refuses by name without either rather than rendering a flat field.
 - **Restart** is FF_TYPE_EVENT; the kit has no event type, so it is a toggle the
   renderer releases (readout's pattern). **The clock** is the page's, in seconds, so
-  readout's unit voting is not ported; the 0.25 s frame cap is. **No audio caveat**:
+  readout's unit voting is not ported, and nor is v0.1.1's rebase at the switch; the
+  0.25 s frame cap is, and from v0.1.1 so is Live's start moving by `step − dt`
+  (a hidden tab's jump), by hand. **No repeat guard**: the page draws each frame
+  once. **No audio caveat**:
   toolpath has no audio path. **The About block is absent**, as on every page.
 - **The integer uniforms** go through `setInt` and the three ivec2 ones through
   `gl.uniform2i` directly — the kit's `set()` would upload a float and GL would refuse
@@ -425,11 +535,60 @@ What the page does differently, each forced and each said on the page:
 Decided without asking: **the clip list starts on the 75% colour bars** (two clean
 rectangular pockets, eight inside corners, every fillet visible at the default
 Luma 0.5; the repository's own test card is not a kit clip and the kit is not edited
-per repo). **The presets are the page's own** (the plugin ships none). **Latch is
+per repo). **The presets are the page's own** (the plugin has no Preset control; its
+Arena presets, from v0.1.1, are Resolume's menu, not a control the page could
+carry). **Latch is
 kept faithful**: region controls and a clip switch do nothing until Restart, as in
 the plugin, and the hints say so rather than the page re-grabbing behind the
 operator's back. A **stats line** under the canvas reports passes, loops, cut length,
 job time at this feed, progress and the readback-and-trace cost.
+
+---
+
+## Arena-native presets (v0.1.1)
+
+Six presets in Resolume's own preset menu, written by the fleet kit
+(`~/Projects/infrastructure/stoatworks-backend/resolume-presets/`) into
+`Presets/Video Effects/SW Toolpath/`, under one ledger keyed `TP01`. Toolpath has
+no Preset control, so all six are Arena-only: Brass Plate, Roughing Pass, CAM
+Preview, Engraved, Neon Outline, Edge Glow.
+
+- **`presets/arena.json` is written by hand**: there is no Preset table to generate
+  it from and no `tools/arena_presets_table.py`. Values are what Arena's REST API
+  shows: 0..1 for every slider (the units live in `Controls.cpp`; Tool Diameter
+  0.5566 is 6% of the height, Stepover 0.6316 is 1.3 diameters, Feed 0.4896 is 0.6
+  heights a second), choices by option NAME, booleans as true/false. A colour is
+  three controls (`Stock Colour`, `Stock_Green`, `Stock_Blue`; `Path Colour`,
+  `Path_Green`, `Path_Blue`). Every control a preset does not name is written at
+  its default, so a preset is the same picture whatever the effect was doing.
+- **Then `arena_presets.py build <worktree>`** writes `presets/arena/**.xml`, which
+  `cmake/ArenaPresets.cmake` (`arena_presets_embed(toolpath_core … TP01)`) compiles
+  in. Commit both: the build only embeds the XML. verify.sh's "Arena presets" step
+  is `build . --check`, skipped loudly when the kit is missing (`ARENA_PRESETS_KIT`
+  overrides the path).
+- **`keep` (no preset touches them):** Detect On, Threshold, Invert and Smooth (they
+  define the pocket from this clip, which is the operator's business), Mix, and
+  Arena's Opacity. Restart is an event and the About block is text and buttons:
+  never carried.
+- **The looks.** The four machining presets use Latch; Neon Outline and Edge Glow
+  use Live so the field follows the clip, at Live's cost (about 5–7 ms a frame).
+  Picked over a running latched job, a machining preset re-plans it from the same
+  field and carries on from the same point (the Tool controls' rule); only a switch
+  to Latch re-grabs, so the docs tell the operator to press Restart. In Arena all
+  six were listed, recalled exactly and drawn as stills, never watched moving.
+- **Against a running Arena:** `harvest` rewrites `presets/arena-schema.json` (redo
+  it when a control changes; take a control out of `keep` and `build` stops until
+  you do); `check` and `shots`
+  need Arena restarted on the new build, because it reads the preset folder once,
+  at startup.
+- **The install:** the constructor calls `installBundled( &presetLog )` once per
+  process, only inside Arena or Avenue. It replaces only a preset it wrote and the
+  user hasn't edited, and never deletes one, so a renamed or dropped preset stays on
+  users' disks: keep the names stable once shipped. `STOATWORKS_ARENA_PRESETS=off`
+  stops it. `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are
+  vendored by the kit's `sync.sh`: fix the master, never here.
+- **Names are file names.** Arena lists a preset without its commas, so `build`
+  refuses one.
 
 ---
 
@@ -484,12 +643,16 @@ job time at this feed, progress and the readback-and-trace cost.
 - **Detect On defaults to Luma**, not tinsel's Luma or Alpha: `Threshold` then reads
   as a luma, which is what "the bright part is the pocket" means.
 - **Reveal's stock is opaque** (alpha 1 where uncut); the other modes keep the clip's
-  alpha, and Glow and Outline raise it where they draw.
+  alpha, and Glow and Outline raise it where they draw. From v0.1.1 the marks (passes,
+  rapids, the tool's ring) raise it too, going over the clip coverage and all, and
+  light added on top of the clip (lit walls, the Paths tint, Bevel's highlight) is
+  scaled by the alpha it lands on (the trap above). Glow stays additive.
 - **Colour triples** (`Stock Colour`, `Path Colour`) as FF_TYPE_RED/GREEN/BLUE so a
   host can show a swatch, with ≤ 16-character member names.
 - **Restart is an event** (FF_TYPE_EVENT): a press is remembered until the next frame.
-- **No factory presets, no OpenFX** (not required for 0.1.0). The browser demo came
-  after the release; see "The browser demo" above.
+- **No Preset control, no OpenFX** (not required for 0.1.0). From v0.1.1 there are six
+  Arena-native presets in Resolume's own menu ("Arena-native presets (v0.1.1)" below).
+  The browser demo came after the release; see "The browser demo" above.
 - **Test hooks live in the shipped plugin** (the `Perturb` bits, the `...ForTest`
   readers), always inert: the negative controls must perturb the plugin, not the
   harness's expectation.
@@ -565,34 +728,64 @@ build, at 320×180 and 1280×720, with the same checks passing at 640×480, 333�
   (the 1080p field read 2.6 against 2.3, within what a shared GPU moves between
   runs). The field is timed inside the plugin with `glFinish` on both sides; the
   trace includes the readback stall. A Latch job pays both once, when it is
-  grabbed.
+  grabbed. These are the cost of one draw; before v0.1.1 Resolume's repeat draws
+  made Live pay them two or more times an instant.
+
+### Added for v0.1.1, on the same Mac
+
+- **`tools/verify.sh` passes** from a fresh universal build: the geometry loop is now
+  12 checks at each raster (`clock redraw alpha glstate` added before `negative`),
+  then the `construct` step (a quoted log folder and a plain one), the `repeat` step
+  (Latch and Live), the oxbow host step (`SW Toolpath` / `TP01` / `effect`, selftest
+  through `plugMain`) and the "Arena presets" step.
+- **Repeat draws.** `--redraw`: 40 grabs and 40 traces for 40 frames drawn three
+  times (v0.1.0: 120 grabs); the pictures float for float; an instant at 720p 5.3 ms
+  drawn three times (v0.1.0: 14.4).
+- **Clock, GL state, keyed clips, the constructor:** `--clock`, `--glstate`,
+  `--alpha` and `--construct` pass as the table above says. Opaque output: one 8-bit
+  value on one pixel of the card moved (GLSL rounding).
+- **In Arena 7.29 on macOS:** Toolpath loaded, and every one of the six Arena presets
+  is listed and recalls exactly through the REST API (`arena_presets.py check`). Each
+  was drawn there as a still on a test picture (`arena_presets.py shots`); none was
+  checked moving. Nothing else was looked at in Arena.
 
 ### Assumed, or not done
 
-- ☠️ **Never loaded into Resolume on macOS.** Everything there was compiled,
-  rendered and measured offline against the real plugin class in a headless CGL
-  context, plus an `oxbow` load.
+- ☠️ **On macOS, Resolume has only checked the presets** (v0.1.1, Arena 7.29: listed,
+  recalled exactly, drawn as stills). Everything else there was compiled, rendered
+  and measured offline against the real plugin class in a headless CGL context,
+  plus an `oxbow` load. The repeat guard, the clock rebase, `HostGLState`, the quiet
+  constructor and the premultiplied composite are proven by the harness against
+  what Arena 7.29 does, not watched in Arena.
 - **Never seen on footage.** Every picture is the synthetic card. A thresholded clip
   of real video is a mask full of specks; each speck is a pocket or an island, and
   the ordering's cost (loops squared, capped) and the look are unjudged there.
 - **The √2-texel bound is an argument from the failure mechanism, checked to 4K**
   (a lattice of 1920×1080). JFA has no proven bound; at 8K the finish grows again,
   but that raster was never run.
-- **Live at 4K costs 9.0 ms**, a little over half a 60 fps frame, of which the CPU
-  trace is 4.7. Whether Resolume, compositing its own layers, leaves that much of a
-  frame is unmeasured.
+- **Live at 4K costs 9.0 ms a draw**, a little over half a 60 fps frame, of which the
+  CPU trace is 4.7. Before v0.1.1 that was paid on every draw, two or more times an
+  instant in Resolume; now once an instant, and a repeat is the composite alone.
+  Whether Resolume, compositing its own layers, leaves that much of a frame is
+  unmeasured.
 - **The lattice's look is unjudged.** Two-pixel steps in the region, and a one-pixel
   line in the clip that never becomes a pocket, are measured, not seen on footage.
 - **The trace at 1080p and 4K** is on a grid 1.5 and 3 px a sample; every check ran at
   or under 1280 wide, where it is one sample a pixel, except by hand at 1920×1080.
-- **The clock-unit voting** is readout's, which has met Arena; this plugin has met it
-  only in the Windows fleet gate (below).
+- **The clock-unit voting** is readout's, which has met Arena; this plugin's has met
+  it in the Windows fleet gate (below), and v0.1.1's ran unobserved in Arena 7.29 on
+  macOS while the presets were checked. The v0.1.1 rebase at the switch is proven by
+  `--clock` with Arena's millisecond clock simulated, not watched in Arena.
 - **Windows has only met Arena on software rendering**: v0.1.0's CI build in the
-  fleet gate on win-lab (Arena 7.27.1, llvmpipe). See the README's status.
+  fleet gate on win-lab (Arena 7.27.1, llvmpipe). See the README's status. v0.1.1 on
+  Windows: WINDOWS_PENDING.
 - **No OpenFX port.** Not required for 0.1.0.
 - **The browser demo's CPU half is a port** that only a reader checks; `verify.sh`
   checks the demo's shader copies, not the port. Cross-checked once, 2026-09-24,
-  bit-exact against `Path.cpp` on three grids; not re-checked since.
+  bit-exact against `Path.cpp` on three grids; not re-checked since. v0.1.1 changed
+  the port's Live clock by hand (Live's start moves by `step − dt`, as in the
+  plugin), and nothing checks that either; the composite's alpha changes are shader
+  text, so `check_shaders.py` covers them.
 - **Nothing has been through a show.**
 
 ---
