@@ -4,7 +4,7 @@
 > (Anthropic), directed and reviewed by a human author. On macOS, Resolume has only checked
 > v0.1.1's presets: in Arena 7.29 it loads, all six are listed and each recalls exactly through
 > Arena's REST API, and each was drawn there as a still, never watched moving. On Windows, v0.1.0
-> passed the fleet's Arena checks; v0.1.1 on Windows: WINDOWS_PENDING. On macOS it's also loaded
+> passed the fleet's Arena checks; v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. On macOS it's also loaded
 > by [oxbow](https://github.com/stoatworks-labs/oxbow), which is a proper FFGL host but isn't
 > Resolume. The machining is measured rather than taken on trust. An offline harness drives the
 > real plugin class in a headless GL context and reads each claim back out of the plugin's own
@@ -281,7 +281,7 @@ Effects, registers as `SW Toolpath` / `TP01` / effect, all 31 host controls matc
 the declaration, it renders, and Arena's log stays clean. Some controls were
 inconclusive at the gate's thumbnail size, a different set in each of two runs,
 and `tools/sweep.py` proves every one of them live. Software rendering says
-nothing about a GPU or about speed. v0.1.1 on Windows: WINDOWS_PENDING.
+nothing about a GPU or about speed. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 
 There's no OpenFX port, as it wasn't in scope for 0.1.0. The
 [user guide](https://stoatworks-labs.com/software/toolpath/guide/) is on the website. The

@@ -44,7 +44,7 @@ be.*
 > plugin declares, but that was on software rendering, so it says nothing about a GPU. Some
 > controls couldn't be shown moving there at the gate's thumbnail size, and which ones changed
 > from run to run; the harness sweep shows every one of them live. v0.1.1 on Windows:
-> WINDOWS_PENDING. Try it on a spare layer before you put it in a show.
+> Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
 
@@ -541,7 +541,7 @@ the log being written.
   look in the inspector, what Resolume's clock does to a latched job across a clip retrigger, or
   whether a Live job at 4K keeps up inside Resolume's own frame. The v0.1.1 fixes (Live's work
   once a frame, the clock switch, keyed clips, the graphics state) are proven by the offline
-  harness, not in Resolume. v0.1.1 on Windows: WINDOWS_PENDING.
+  harness, not in Resolume. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - **Only ever measured on synthetic images.** The only footage it has seen is Resolume's bundled
   demo clips, through the offline harness, for the
   [project video](https://www.youtube.com/watch?v=awPH12ObwPU).

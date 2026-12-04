@@ -23,7 +23,7 @@ triples, readout (by way of rebate) for the host clock.
 Released at **v0.1.0** on 2026-09-23. **v0.1.1** adds Arena-native presets (six,
 "Arena-native presets (v0.1.1)" below) and the fixes under "Resolume's habits,
 found for v0.1.1" in the traps. On macOS Resolume has only checked its presets;
-v0.1.1 on Windows: WINDOWS_PENDING.
+v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 
 ---
 
@@ -778,7 +778,7 @@ build, at 320×180 and 1280×720, with the same checks passing at 640×480, 333�
   `--clock` with Arena's millisecond clock simulated, not watched in Arena.
 - **Windows has only met Arena on software rendering**: v0.1.0's CI build in the
   fleet gate on win-lab (Arena 7.27.1, llvmpipe). See the README's status. v0.1.1 on
-  Windows: WINDOWS_PENDING.
+  Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - **No OpenFX port.** Not required for 0.1.0.
 - **The browser demo's CPU half is a port** that only a reader checks; `verify.sh`
   checks the demo's shader copies, not the port. Cross-checked once, 2026-09-24,

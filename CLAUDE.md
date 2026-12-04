@@ -159,7 +159,7 @@ or any check's tolerance.
   checked moving). Everything else numeric is measured offline on macOS, plus an
   `oxbow` load. On Windows, v0.1.0's CI build met Arena 7.27.1 in the fleet gate on
   win-lab (software rendering); see the README's status. v0.1.1 on Windows:
-  WINDOWS_PENDING.
+  Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - Never seen on footage, only on the synthetic card.
 - No OpenFX port, no Preset control (the Arena presets above are Resolume's menu only).
 - The demo has no repeat guard, and its Live clock port (`step − dt`) is checked by
