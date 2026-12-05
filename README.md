@@ -30,15 +30,15 @@ six and a half seconds into the job.</sub>
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/toolpath/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/toolpath/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`toolpath-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/toolpath/releases/download/v0.1.0/toolpath-0.1.0-macos-universal.dmg) | 255 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`toolpath-macos-universal.zip`](https://github.com/stoatworks-labs/toolpath/releases/latest/download/toolpath-macos-universal.zip) | 215 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`toolpath-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/toolpath/releases/download/v0.1.1/toolpath-0.1.1-macos-universal.dmg) | 299 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`toolpath-macos-universal.zip`](https://github.com/stoatworks-labs/toolpath/releases/latest/download/toolpath-macos-universal.zip) | 249 KB |
 
 </details>
 
@@ -47,8 +47,8 @@ six and a half seconds into the job.</sub>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`toolpath-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/toolpath/releases/download/v0.1.0/toolpath-0.1.0-windows-x86_64-setup.exe) | 236 KB |
-| x64 · .zip archive | [`toolpath-windows-x86_64.zip`](https://github.com/stoatworks-labs/toolpath/releases/latest/download/toolpath-windows-x86_64.zip) | 131 KB |
+| x64 · .exe installer | [`toolpath-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/toolpath/releases/download/v0.1.1/toolpath-0.1.1-windows-x86_64-setup.exe) | 282 KB |
+| x64 · .zip archive | [`toolpath-windows-x86_64.zip`](https://github.com/stoatworks-labs/toolpath/releases/latest/download/toolpath-windows-x86_64.zip) | 157 KB |
 
 </details>
 
